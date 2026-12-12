@@ -272,6 +272,95 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(Rational(fcpxml: seq.attr("duration"))!.seconds, 18.02, accuracy: 0.05)
     }
 
+    func testRetimedClipIsLeftAlone() throws {
+        let xml = Self.sample.replacingOccurrences(of: "<adjust-volume amount=\"2dB\"/>", with: """
+            <timeMap><timept time="0s" value="3600s" interp="smooth2"/><timept time="10s" value="3620s" interp="smooth2"/></timeMap>
+            """)
+        XCTAssertTrue(xml.contains("<timeMap>"))
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        XCTAssertTrue(project.mediaToAnalyze().isEmpty)        // not worth transcribing
+        let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(0, 5), TimeRange(8, 20)], cuts: [])])
+        XCTAssertEqual(report.clipsCut, 0)
+        XCTAssertEqual(report.skippedClips, ["IMG_0420"])
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        XCTAssertEqual(try doc.nodes(forXPath: "//spine/asset-clip").count, 1)
+    }
+
+    func testConformRateWithoutSpeedChangeIsStillCut() throws {
+        let xml = Self.sample.replacingOccurrences(of: "<adjust-volume amount=\"2dB\"/>",
+                                                   with: "<conform-rate scaleEnabled=\"0\" srcFrameRate=\"29.97\"/>")
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        XCTAssertEqual(project.mediaToAnalyze().count, 1)
+        let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(0, 5), TimeRange(8, 20)], cuts: [])])
+        XCTAssertEqual(report.clipsCut, 1)
+        XCTAssertTrue(report.skippedClips.isEmpty)
+    }
+
+    func testFadeInAtStartStaysAtStart() throws {
+        // A cross dissolve between two gaps, away from the clip that gets cut.
+        let xml = Self.sample
+            .replacingOccurrences(of: "<spine>", with: """
+                <spine>
+                <gap name="Gap" offset="0s" duration="60060/30000s"/>
+                <transition name="Fade" offset="30030/30000s" duration="30030/30000s"/>
+                <gap name="Gap" offset="60060/30000s" duration="60060/30000s"/>
+                """)
+            .replacingOccurrences(of: "offset=\"0s\" name=\"IMG_0420\"", with: "offset=\"120120/30000s\" name=\"IMG_0420\"")
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(0, 5), TimeRange(8, 20)], cuts: [])])
+        XCTAssertEqual(report.droppedTransitions, 0)
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        let transition = try doc.nodes(forXPath: "//spine/transition").first as! XMLElement
+        // Originally 1 s before the end of the first gap (centred on the edit): still there.
+        XCTAssertEqual(Rational(fcpxml: transition.attr("offset")), Rational(30030, 30000))
+
+        // And one at the very start of the timeline keeps offset 0, not -half its length.
+        let xml2 = Self.sample.replacingOccurrences(of: "<spine>", with: """
+            <spine>
+            <transition name="Fade In" offset="0s" duration="30030/30000s"/>
+            """)
+        let project2 = try FCPXMLProject(data: Data(xml2.utf8))
+        let fresh = project2.applyCuts([:])
+        XCTAssertEqual(fresh.droppedTransitions, 0)
+        let doc2 = try XMLDocument(data: project2.xmlData(), options: [])
+        let fade = try doc2.nodes(forXPath: "//spine/transition").first as! XMLElement
+        XCTAssertEqual(fade.attr("offset"), "0s")
+    }
+
+    func testSyncClipDropsTitlesButKeepsMicBelow() throws {
+        // Mic as a direct child of the synced clip (lane -1), plus a title and a
+        // marker the user added on top.
+        let inner = """
+            <spine>
+                <asset-clip ref="r2" offset="3600s" name="Camera" start="3600s" duration="600600/30000s" format="r1"/>
+            </spine>
+            <asset-clip ref="r3" lane="-1" offset="3600s" name="Mic" start="2s" duration="600600/30000s" audioRole="dialogue"/>
+            <title ref="r9" lane="1" offset="3602s" name="Lower third" duration="60060/30000s"/>
+            <marker start="3605s" duration="1001/30000s" value="Marker 1"/>
+            <sync-source sourceID="storyline"/>
+            """
+        let open = Self.syncSample.range(of: "<spine>", range: Self.syncSample.range(of: "<sync-clip")!.upperBound..<Self.syncSample.endIndex)!
+        let close = Self.syncSample.range(of: "</sync-clip>")!
+        let xml = Self.syncSample.replacingCharacters(in: open.lowerBound..<close.lowerBound, with: inner)
+        XCTAssertTrue(xml.contains("<title"))
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        XCTAssertEqual(project.mediaToAnalyze().map(\.assetID), ["r3"])
+        let report = project.applyCuts(["r3": CutPlan(keep: [TimeRange(2, 7), TimeRange(10, 22)], cuts: [], duration: 30)])
+        XCTAssertEqual(report.piecesCreated, 2)
+        XCTAssertEqual(report.droppedAttachments, 2)   // title + marker, once each
+
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        let pieces = try doc.nodes(forXPath: "//project/sequence/spine/sync-clip").compactMap { $0 as? XMLElement }
+        XCTAssertEqual(pieces.count, 2)
+        for p in pieces {
+            XCTAssertEqual(p.elements(forName: "asset-clip").map { $0.attr("ref") }, ["r3"])   // mic kept
+            XCTAssertEqual(p.elements(forName: "spine").count, 1)
+            XCTAssertEqual(p.elements(forName: "sync-source").count, 1)
+            XCTAssertTrue(p.elements(forName: "title").isEmpty)
+            XCTAssertTrue(p.elements(forName: "marker").isEmpty)
+        }
+    }
+
     func testRejectsNonProject() {
         XCTAssertThrowsError(try FCPXMLProject(data: Data("<fcpxml version=\"1.11\"><resources/></fcpxml>".utf8)))
         XCTAssertThrowsError(try FCPXMLProject(data: Data("hello".utf8)))
@@ -294,5 +383,20 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(result.plans["r2"]?.pauseCount, 1)
         XCTAssertTrue(result.summary.contains("1 filler word"))
         print(result.summary)
+    }
+}
+
+final class SettingsTests: XCTestCase {
+    func testOldSavedSettingsMissingKeysStillLoad() throws {
+        let s = try JSONDecoder().decode(AutoCutSettings.self, from: Data(#"{"minPause": 1.0}"#.utf8))
+        XCTAssertEqual(s.minPause, 1.0)
+        XCTAssertEqual(s.padding, AutoCutSettings().padding)
+        XCTAssertEqual(s.model, AutoCutSettings().model)
+    }
+
+    func testRoundTrip() throws {
+        var s = AutoCutSettings(); s.extraFillers = ["you know"]; s.silenceThresholdDB = -40; s.cutFillers = false
+        let back = try JSONDecoder().decode(AutoCutSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back, s)
     }
 }

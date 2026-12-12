@@ -54,6 +54,9 @@ final class AutoCutModel: ObservableObject {
     /// Kept between runs so the speech model only loads once.
     private var pipeline: AutoCutPipeline?
     private var pipelineModel: String?
+    /// Bumped on every run, so a late progress message from an earlier run (or one
+    /// that arrives after the result) can't put the panel back into "working".
+    private var runID = 0
 
     private static let settingsKey = "AutoCutSettings"
 
@@ -80,11 +83,18 @@ final class AutoCutModel: ObservableObject {
         }
         guard let pipeline else { return }
         pipeline.settings = settings
+        runID += 1
+        let run = runID
 
         Task {
             do {
                 let result = try await pipeline.run(fcpxml: data) { message in
-                    Task { @MainActor in self.phase = .working(message) }
+                    Task { @MainActor in
+                        // Progress messages hop to the main actor separately and can
+                        // arrive after the result; never let one undo .done/.failed.
+                        guard self.runID == run, self.isWorking else { return }
+                        self.phase = .working(message)
+                    }
                 }
                 let url = try Self.writeTemporary(result)
                 self.phase = .done(result, url)

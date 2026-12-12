@@ -20,7 +20,7 @@ public struct EditReport: Sendable {
     public var piecesCreated = 0
     public var originalSeconds = 0.0
     public var newSeconds = 0.0
-    /// Spine items we don't know how to cut yet (multicam, synced, compound clips).
+    /// Spine items we don't know how to cut yet (multicam, compound and retimed clips).
     public var skippedClips: [String] = []
     /// Markers, titles and connected clips removed from cut clips.
     public var droppedAttachments = 0
@@ -71,6 +71,7 @@ public final class FCPXMLProject {
         var result: [MediaReference] = []
         for (_, sequence) in projectSequences() {
             for clip in spineItems(of: sequence) {
+                if Self.isRetimed(clip) { continue }   // left alone by applyCuts
                 let ref: String?
                 switch clip.name {
                 case "asset-clip": ref = clip.attr("ref")
@@ -148,6 +149,20 @@ public final class FCPXMLProject {
             guard !original.isEmpty else { continue }
             let firstOffset = Rational(fcpxml: original[0].attr("offset")) ?? .zero
 
+            // Where each transition sits relative to the end of the item before it
+            // (usually minus half its length; 0 for a fade-in at the very start), so
+            // it can be put back in the same place once the timeline is relaid.
+            var transitionLead: [ObjectIdentifier: Rational] = [:]
+            var previousEnd = firstOffset
+            for item in original {
+                let offset = Rational(fcpxml: item.attr("offset"))
+                if item.name == "transition" {
+                    if let offset { transitionLead[ObjectIdentifier(item)] = offset - previousEnd }
+                } else if let offset {
+                    previousEnd = offset + (Rational(fcpxml: item.attr("duration")) ?? .zero)
+                }
+            }
+
             // Build the new list of storyline items. Each entry remembers whether
             // it came from a clip we cut, so transitions next to cuts can be dropped.
             var rebuilt: [(element: XMLElement, wasCut: Bool)] = []
@@ -155,6 +170,9 @@ public final class FCPXMLProject {
                 // Work out which plan applies and how file time maps to this item's timeline.
                 var pieces: [XMLElement]? = nil
                 switch item.name {
+                case _ where (item.name == "asset-clip" || item.name == "sync-clip") && Self.isRetimed(item):
+                    // A speed change means clip time no longer runs 1:1 with file time.
+                    report.skippedClips.append(item.attr("name") ?? item.name ?? "clip")
                 case "asset-clip":
                     if let ref = item.attr("ref"), let plan = plans[ref] {
                         let assetStart = Rational(fcpxml: assets[ref]?.attr("start")) ?? .zero
@@ -167,7 +185,8 @@ public final class FCPXMLProject {
                         // The synced clip's contents (camera + mic) stay intact; each piece
                         // is the same synced clip showing a different stretch of it.
                         pieces = split(item, plan: plan, fileToLocal: source.fileToLocal,
-                                       defaultStart: .zero, stripAttachments: false,
+                                       defaultStart: .zero, stripAttachments: true,
+                                       keepAssetIDs: [source.assetID],
                                        frame: frame, report: &report)
                     } else {
                         report.skippedClips.append(item.attr("name") ?? "synchronized clip")
@@ -207,7 +226,8 @@ public final class FCPXMLProject {
             for el in finalItems {
                 let duration = Rational(fcpxml: el.attr("duration")) ?? .zero
                 if el.name == "transition" {
-                    el.set("offset", (cursor - Rational(duration.num, duration.den * 2)).fcpxml)
+                    let lead = transitionLead[ObjectIdentifier(el)] ?? (Rational.zero - Rational(duration.num, duration.den * 2))
+                    el.set("offset", (cursor + lead).fcpxml)
                 } else {
                     el.set("offset", cursor.fcpxml)
                     cursor = cursor + duration
@@ -244,10 +264,13 @@ public final class FCPXMLProject {
     /// - Parameters:
     ///   - fileToLocal: item time = seconds into the analysed file + this
     ///   - defaultStart: the item's start when the attribute is missing
-    ///   - stripAttachments: remove markers/connected clips (plain clips only — in a
-    ///     synced clip the attached mic *is* a connected clip and must stay)
+    ///   - stripAttachments: remove markers, titles and connected clips, which would
+    ///     otherwise be copied into every piece
+    ///   - keepAssetIDs: for synchronized clips, the analysed recording, which is
+    ///     never stripped
     private func split(_ item: XMLElement, plan: CutPlan, fileToLocal: Rational,
                        defaultStart: Rational, stripAttachments: Bool,
+                       keepAssetIDs: Set<String> = [],
                        frame: Rational, report: inout EditReport) -> [XMLElement] {
         guard let itemDuration = Rational(fcpxml: item.attr("duration")) else { return [item] }
         let itemStart = Rational(fcpxml: item.attr("start")) ?? defaultStart
@@ -269,7 +292,9 @@ public final class FCPXMLProject {
         // Split-edit audio (J/L cuts) no longer lines up after cutting.
         template.removeAttribute(forName: "audioStart")
         template.removeAttribute(forName: "audioDuration")
-        let dropped = stripAttachments ? stripTimedChildren(template) : 0
+        let dropped = !stripAttachments ? 0
+            : item.name == "sync-clip" ? stripSyncClipAttachments(template, keep: keepAssetIDs)
+            : stripTimedChildren(template)
 
         var pieces: [XMLElement] = []
         for range in keep {
@@ -307,6 +332,32 @@ public final class FCPXMLProject {
             }
         }
         return removed
+    }
+
+    /// For a synchronized clip, removes only what was attached on top of it: markers,
+    /// titles, and clips or storylines in lanes above it (B-roll). Its own contents
+    /// stay: the main storyline, the sync settings, and clips below it, which is
+    /// where Final Cut puts the separate mic recording.
+    private func stripSyncClipAttachments(_ el: XMLElement, keep: Set<String>) -> Int {
+        let timedNames: Set<String> = ["marker", "chapter-marker", "keyword", "rating", "analysis-marker"]
+        var removed = 0
+        for (index, child) in (el.children ?? []).enumerated().reversed() {
+            guard let c = child as? XMLElement, let name = c.name else { continue }
+            if let ref = c.attr("ref"), keep.contains(ref), name != "title" { continue }
+            let lane = Int(c.attr("lane") ?? "") ?? 0
+            if timedNames.contains(name) || name == "title" || lane > 0 {
+                el.removeChild(at: index)
+                removed += 1
+            }
+        }
+        return removed
+    }
+
+    /// True for clips whose time doesn't run 1:1 with their media: a speed change
+    /// (`timeMap`) or a frame rate conformed by changing speed.
+    static func isRetimed(_ clip: XMLElement) -> Bool {
+        if !clip.elements(forName: "timeMap").isEmpty { return true }
+        return clip.elements(forName: "conform-rate").contains { $0.attr("scaleEnabled") != "0" }
     }
 
     /// (project, sequence) pairs — only real projects, not compound-clip sequences.
