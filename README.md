@@ -24,10 +24,15 @@ Do Part A first. If something goes wrong there, it's much easier to fix than ins
 
 ## Part A: try it from Terminal
 
-1. Copy the `AutoCut` folder somewhere on the Mac, for example `~/Developer/AutoCut`.
-2. Open Terminal and run:
+1. Open Terminal and download the code (Xcode includes `git`; if macOS offers to install the command line developer tools, click **Install** and run the command again):
    ```
-   cd ~/Developer/AutoCut
+   mkdir -p ~/Developer && cd ~/Developer
+   git clone https://github.com/nuniesmith/autocut-fcp.git
+   ```
+   This makes a folder called `autocut-fcp`. To get updates later, run `git pull` inside it.
+2. Build it:
+   ```
+   cd ~/Developer/autocut-fcp
    swift build -c release
    ```
    The first build downloads WhisperKit and takes a few minutes.
@@ -69,7 +74,7 @@ Go to https://developer.apple.com/download/all/?q=WorkflowExtensions and sign in
    - If Xcode asks to "Activate" a scheme, click **Activate**.
 
 ### 3. Add the AutoCut code
-1. Choose **File > Add Package Dependencies… > Add Local…**, then select the `AutoCut` folder (the one that contains `Package.swift`).
+1. Choose **File > Add Package Dependencies… > Add Local…**, then select the `autocut-fcp` folder (the one that contains `Package.swift`).
 2. When Xcode asks which target gets **AutoCutCore**, pick **AutoCut Extension**. Leave the `autocut` command-line tool unselected.
 3. Drag `Extension/AutoCutPanel.swift` into the **AutoCut Extension** group in Xcode's sidebar. Tick **Copy items if needed** and make sure only **AutoCut Extension** is checked under targets.
 
