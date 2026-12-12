@@ -1,0 +1,298 @@
+import XCTest
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
+@testable import AutoCutCore
+
+final class RationalTests: XCTestCase {
+    func testParseAndFormat() {
+        XCTAssertEqual(Rational(fcpxml: "1001/30000s"), Rational(1001, 30000))
+        XCTAssertEqual(Rational(fcpxml: "3600s")?.fcpxml, "3600s")
+        XCTAssertEqual(Rational(fcpxml: "0s"), .zero)
+        XCTAssertEqual((Rational(1, 2) + Rational(1, 3)).fcpxml, "5/6s")
+        XCTAssertNil(Rational(fcpxml: "abc"))
+    }
+
+    func testSnapToFrames() {
+        let frame = Rational(1001, 30000)
+        let origin = Rational(3600)
+        let t = Rational.snapped(seconds: 3600.51, origin: origin, frame: frame)
+        // 0.51 s ≈ 15.28 frames → 15 frames
+        XCTAssertEqual(t, origin + frame * 15)
+    }
+}
+
+final class CutPlannerTests: XCTestCase {
+    func testPausesAreCutWithPadding() {
+        var s = AutoCutSettings(); s.minPause = 0.5; s.padding = 0.1
+        let plan = CutPlanner.plan(duration: 10, silences: [TimeRange(3, 5), TimeRange(7, 7.3)], words: [], settings: s)
+        XCTAssertEqual(plan.cuts.count, 1)                       // 0.3 s pause is too short
+        XCTAssertEqual(plan.cuts[0].range.start, 3.1, accuracy: 1e-9)
+        XCTAssertEqual(plan.cuts[0].range.end, 4.9, accuracy: 1e-9)
+        XCTAssertEqual(plan.keep.count, 2)
+    }
+
+    func testLeadingAndTrailingSilenceRemovedExceptPadding() {
+        // Padding stays only on the speech side; the file's start and end are trimmed fully.
+        let plan = CutPlanner.plan(duration: 10, silences: [TimeRange(0, 2), TimeRange(9, 10)], words: [], settings: AutoCutSettings())
+        XCTAssertEqual(plan.keep.count, 1)
+        XCTAssertEqual(plan.keep[0].start, 1.88, accuracy: 1e-9)
+        XCTAssertEqual(plan.keep[0].end, 9.12, accuracy: 1e-9)
+    }
+
+    func testFillersCutButNotNeighbours() {
+        let words = [Word(" So", 1.0, 1.3), Word(" um,", 1.35, 1.8), Word(" today", 1.82, 2.2)]
+        let plan = CutPlanner.plan(duration: 5, silences: [], words: words, settings: AutoCutSettings())
+        XCTAssertEqual(plan.fillerCount, 1)
+        let cut = plan.cuts[0].range
+        XCTAssertGreaterThanOrEqual(cut.start, 1.3)   // doesn't eat "So"
+        XCTAssertLessThanOrEqual(cut.end, 1.82)       // doesn't eat "today"
+        XCTAssertEqual(cut.start, 1.31, accuracy: 1e-9)
+        XCTAssertEqual(cut.end, 1.82, accuracy: 1e-9)
+    }
+
+    func testFillersOffKeepsThem() {
+        var s = AutoCutSettings(); s.cutFillers = false
+        let plan = CutPlanner.plan(duration: 5, silences: [], words: [Word("uh", 1, 1.5)], settings: s)
+        XCTAssertTrue(plan.cuts.isEmpty)
+    }
+
+    func testMultiWordFiller() {
+        var s = AutoCutSettings(); s.extraFillers = ["you know"]
+        let words = [Word("It's", 0, 0.3), Word("you", 0.3, 0.5), Word("know,", 0.5, 0.8), Word("great", 0.8, 1.2)]
+        let plan = CutPlanner.plan(duration: 3, silences: [], words: words, settings: s)
+        XCTAssertEqual(plan.fillerCount, 1)
+        XCTAssertEqual(plan.cuts[0].range.start, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(plan.cuts[0].range.end, 0.8, accuracy: 1e-9)
+    }
+
+    func testTinyKeepPiecesDropped() {
+        var s = AutoCutSettings(); s.minPause = 0.5; s.padding = 0; s.minKeep = 0.25
+        // A 0.1 s blip between two pauses should disappear into one cut.
+        let plan = CutPlanner.plan(duration: 10, silences: [TimeRange(2, 3), TimeRange(3.1, 4)], words: [], settings: s)
+        XCTAssertEqual(plan.cuts.count, 1)
+        XCTAssertEqual(plan.cuts[0].range.start, 2, accuracy: 1e-9)
+        XCTAssertEqual(plan.cuts[0].range.end, 4, accuracy: 1e-9)
+    }
+}
+
+final class SilenceDetectorTests: XCTestCase {
+    func testFindsGapBetweenTones() {
+        let sr = 16_000.0
+        func tone(_ seconds: Double) -> [Float] {
+            (0..<Int(seconds * sr)).map { Float(0.3 * sin(2 * Double.pi * 220 * Double($0) / sr)) }
+        }
+        func hiss(_ seconds: Double) -> [Float] {
+            (0..<Int(seconds * sr)).map { _ in Float.random(in: -0.002...0.002) }
+        }
+        let audio = tone(1) + hiss(1.2) + tone(1)
+        let silences = SilenceDetector.detect(samples: audio, sampleRate: sr, minDuration: 0.3)
+        XCTAssertEqual(silences.count, 1)
+        XCTAssertEqual(silences[0].start, 1.0, accuracy: 0.03)
+        XCTAssertEqual(silences[0].end, 2.2, accuracy: 0.03)
+    }
+}
+
+final class FCPXMLTests: XCTestCase {
+    /// Shaped like a real Final Cut Pro 11 export of a one-clip project.
+    static let sample = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE fcpxml>
+    <fcpxml version="1.11">
+        <resources>
+            <format id="r1" name="FFVideoFormat1080p2997" frameDuration="1001/30000s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>
+            <asset id="r2" name="IMG_0420" uid="ABC" start="3600s" duration="600600/30000s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+                <media-rep kind="original-media" sig="ABC" src="file:///Users/me/Movies/IMG_0420.MOV"/>
+            </asset>
+        </resources>
+        <library location="file:///Users/me/Movies/Untitled.fcpbundle/">
+            <event name="12-11-26" uid="EV1">
+                <project name="My Video" uid="PRJ1" modDate="2026-12-11 20:00:00 -0600">
+                    <sequence format="r1" duration="600600/30000s" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                        <spine>
+                            <asset-clip ref="r2" offset="0s" name="IMG_0420" start="3600s" duration="600600/30000s" format="r1" tcFormat="NDF" audioRole="dialogue">
+                                <adjust-volume amount="2dB"/>
+                                <marker start="3605s" duration="1001/30000s" value="Marker 1"/>
+                                <title ref="r9" lane="1" offset="3602s" name="Lower third" duration="60060/30000s"/>
+                            </asset-clip>
+                        </spine>
+                    </sequence>
+                </project>
+            </event>
+        </library>
+    </fcpxml>
+    """
+
+    func testFindsMedia() throws {
+        let project = try FCPXMLProject(data: Data(Self.sample.utf8))
+        let media = project.mediaToAnalyze()
+        XCTAssertEqual(media.count, 1)
+        XCTAssertEqual(media[0].url?.path, "/Users/me/Movies/IMG_0420.MOV")
+        XCTAssertEqual(media[0].assetStart, Rational(3600))
+    }
+
+    func testSplitsClipAndRelaysTimeline() throws {
+        let project = try FCPXMLProject(data: Data(Self.sample.utf8))
+        // Keep 0–5 s and 8–20 s of the 20.02 s clip.
+        let plan = CutPlan(keep: [TimeRange(0, 5), TimeRange(8, 20)], cuts: [])
+        let report = project.applyCuts(["r2": plan])
+
+        XCTAssertEqual(report.clipsCut, 1)
+        XCTAssertEqual(report.piecesCreated, 2)
+        XCTAssertEqual(report.droppedAttachments, 2)   // marker + connected title
+        XCTAssertEqual(report.projectNames, ["My Video (AutoCut)"])
+
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        let clips = try doc.nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
+        XCTAssertEqual(clips.count, 2)
+
+        let frame = Rational(1001, 30000)
+        let s0 = Rational(fcpxml: clips[0].attr("start"))!
+        let d0 = Rational(fcpxml: clips[0].attr("duration"))!
+        let o1 = Rational(fcpxml: clips[1].attr("offset"))!
+        let s1 = Rational(fcpxml: clips[1].attr("start"))!
+        XCTAssertEqual(s0, Rational(3600))
+        XCTAssertEqual(clips[0].attr("offset"), "0s")
+        XCTAssertEqual(o1, d0)                                   // second piece follows the first
+        XCTAssertEqual((s1 - Rational(3600)).roundedMultiples(of: frame), 240) // 8 s ≈ 239.76 frames → 240
+        // Everything stays on the frame grid.
+        for c in clips {
+            let st = Rational(fcpxml: c.attr("start"))! - Rational(3600)
+            let du = Rational(fcpxml: c.attr("duration"))!
+            XCTAssertEqual(st, frame * st.roundedMultiples(of: frame))
+            XCTAssertEqual(du, frame * du.roundedMultiples(of: frame))
+            XCTAssertEqual(c.elements(forName: "adjust-volume").count, 1)  // effects kept
+            XCTAssertEqual(c.elements(forName: "marker").count, 0)
+        }
+
+        let project2 = try doc.nodes(forXPath: "//project").first as! XMLElement
+        XCTAssertNil(project2.attr("uid"))
+        let seq = try doc.nodes(forXPath: "//sequence").first as! XMLElement
+        let total = Rational(fcpxml: seq.attr("duration"))!
+        XCTAssertEqual(total, d0 + Rational(fcpxml: clips[1].attr("duration"))!)
+        XCTAssertEqual(total.seconds, 17.0, accuracy: 0.05)
+    }
+
+    func testLaterItemsShiftAndTransitionsNextToCutsDrop() throws {
+        let extra = """
+            <transition name="Cross Dissolve" offset="585585/30000s" duration="30030/30000s"/>
+            <gap name="Gap" offset="600600/30000s" duration="150150/30000s"/>
+            </spine>
+            """
+        let xml = Self.sample.replacingOccurrences(of: "</spine>", with: extra)
+        XCTAssertTrue(xml.contains("<gap"))
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(0, 5), TimeRange(8, 20)], cuts: [])])
+        XCTAssertEqual(report.droppedTransitions, 1)
+
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        let items = try doc.nodes(forXPath: "//spine/*").compactMap { $0 as? XMLElement }
+        XCTAssertEqual(items.map { $0.name ?? "" }, ["asset-clip", "asset-clip", "gap"])
+        let endOfClips = Rational(fcpxml: items[1].attr("offset"))! + Rational(fcpxml: items[1].attr("duration"))!
+        XCTAssertEqual(Rational(fcpxml: items[2].attr("offset")), endOfClips)
+    }
+
+    /// A camera clip synced with a separate mic recording (audio-only asset),
+    /// the way Final Cut writes "Synchronize Clips".
+    static let syncSample = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE fcpxml>
+    <fcpxml version="1.11">
+        <resources>
+            <format id="r1" frameDuration="1001/30000s" width="1920" height="1080"/>
+            <asset id="r2" name="Camera" start="3600s" duration="600600/30000s" hasVideo="1" hasAudio="1" format="r1">
+                <media-rep kind="original-media" src="file:///Users/me/Movies/CAM.MOV"/>
+            </asset>
+            <asset id="r3" name="Mic" start="0s" duration="30s" hasAudio="1" audioSources="1" audioChannels="1">
+                <media-rep kind="original-media" src="file:///Users/me/Movies/MIC.WAV"/>
+            </asset>
+        </resources>
+        <library>
+            <event name="E">
+                <project name="Synced Video">
+                    <sequence format="r1" duration="600600/30000s" tcStart="0s">
+                        <spine>
+                            <sync-clip offset="0s" name="CAM - Synchronized Clip" start="3600s" duration="600600/30000s" format="r1" tcFormat="NDF">
+                                <spine>
+                                    <asset-clip ref="r2" offset="3600s" name="Camera" start="3600s" duration="600600/30000s" format="r1">
+                                        <asset-clip ref="r3" lane="-1" offset="3600s" name="Mic" start="2s" duration="600600/30000s" audioRole="dialogue"/>
+                                    </asset-clip>
+                                </spine>
+                                <sync-source sourceID="storyline">
+                                    <audio-role-source role="dialogue" active="0"/>
+                                </sync-source>
+                            </sync-clip>
+                        </spine>
+                    </sequence>
+                </project>
+            </event>
+        </library>
+    </fcpxml>
+    """
+
+    func testSyncClipUsesMicAndKeepsContents() throws {
+        let project = try FCPXMLProject(data: Data(Self.syncSample.utf8))
+        let media = project.mediaToAnalyze()
+        XCTAssertEqual(media.map(\.assetID), ["r3"])            // listens to the mic, not the camera
+        XCTAssertEqual(media[0].url?.lastPathComponent, "MIC.WAV")
+
+        // Mic file 2 s lines up with the start of the clip (local 3600 s).
+        // Keep mic 2–7 s and 10–22 s  →  clip time 3600–3605 and 3608–3620.
+        let plan = CutPlan(keep: [TimeRange(2, 7), TimeRange(10, 22)], cuts: [], duration: 30)
+        let report = project.applyCuts(["r3": plan])
+        XCTAssertEqual(report.clipsCut, 1)
+        XCTAssertEqual(report.piecesCreated, 2)
+        XCTAssertTrue(report.skippedClips.isEmpty)
+        XCTAssertEqual(report.droppedAttachments, 0)
+
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        let pieces = try doc.nodes(forXPath: "/fcpxml/library/event/project/sequence/spine/sync-clip")
+            .compactMap { $0 as? XMLElement }
+        XCTAssertEqual(pieces.count, 2)
+        let frame = Rational(1001, 30000)
+        XCTAssertEqual(pieces[0].attr("start"), "3600s")
+        let s1 = Rational(fcpxml: pieces[1].attr("start"))! - Rational(3600)
+        XCTAssertEqual(s1.roundedMultiples(of: frame), 240)     // ≈ 8 s in
+        for p in pieces {
+            // Camera and mic are still inside every piece.
+            XCTAssertEqual(try p.nodes(forXPath: ".//asset-clip").count, 2)
+            XCTAssertEqual(p.elements(forName: "sync-source").count, 1)
+        }
+    }
+
+    func testSyncClipKeepsPartsTheMicDidNotRecord() throws {
+        let project = try FCPXMLProject(data: Data(Self.syncSample.utf8))
+        // Pretend the mic file is only 6 s long (covers clip 3600–3604): a pause the
+        // planner found at mic 3–5 s is cut, but everything after the mic ends stays.
+        let plan = CutPlan(keep: [TimeRange(0, 3), TimeRange(5, 6)], cuts: [], duration: 6)
+        project.applyCuts(["r3": plan])
+        let doc = try XMLDocument(data: project.xmlData(), options: [])
+        let seq = try doc.nodes(forXPath: "//project/sequence").first as! XMLElement
+        // 20.02 s clip minus the 2 s pause.
+        XCTAssertEqual(Rational(fcpxml: seq.attr("duration"))!.seconds, 18.02, accuracy: 0.05)
+    }
+
+    func testRejectsNonProject() {
+        XCTAssertThrowsError(try FCPXMLProject(data: Data("<fcpxml version=\"1.11\"><resources/></fcpxml>".utf8)))
+        XCTAssertThrowsError(try FCPXMLProject(data: Data("hello".utf8)))
+    }
+
+    func testPipelineWithFakeAudioAndTranscript() async throws {
+        final class FakeTranscriber: SpeechTranscriber {
+            func words(for samples: [Float]) async throws -> [Word] {
+                [Word("Hey", 0.2, 0.6), Word("um", 0.7, 1.2), Word("guys", 1.25, 1.7)]
+            }
+        }
+        let sr = 16_000.0
+        let speech = (0..<Int(2 * sr)).map { Float(0.3 * sin(Double($0) * 0.1)) }
+        let quiet = [Float](repeating: 0, count: Int(3 * sr))
+        let pipeline = AutoCutPipeline(transcriber: FakeTranscriber())
+        pipeline.audioLoader = { _ in speech + quiet + speech }   // 7 s total, 3 s pause in the middle
+
+        let result = try await pipeline.run(fcpxml: Data(Self.sample.utf8))
+        XCTAssertEqual(result.plans["r2"]?.fillerCount, 1)
+        XCTAssertEqual(result.plans["r2"]?.pauseCount, 1)
+        XCTAssertTrue(result.summary.contains("1 filler word"))
+        print(result.summary)
+    }
+}
