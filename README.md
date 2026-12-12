@@ -118,10 +118,10 @@ Click the blue project icon at the top of the sidebar. Do the following for **bo
 - ✅ Regular video or audio clips in the main storyline. This is the usual talking-head setup.
 - ✅ **Synchronized clips (camera plus a separate mic).** Cuts are decided from the mic recording, the clean audio. Every cut piece keeps both camera and mic inside, still in sync. If the mic started late or stopped early, the parts it didn't record are left alone.
 - ✅ Effects and color on a clip are kept on every cut piece.
-- ⚠️ **Run AutoCut first, before adding titles, B-roll, music or markers.** Anything attached to a clip that gets cut is removed, because its timing no longer lines up.
+- ⚠️ **Run AutoCut first, before adding titles, B-roll, music or markers.** Anything attached to a clip that gets cut is removed, because its timing no longer lines up. On a synchronized clip, titles, markers and clips above it are removed; the mic and anything below it stay.
 - ⚠️ Transitions next to a cut are removed.
 - ❌ Multicam clips and compound clips are left untouched for now. They're listed in the summary.
-- Synced clips with a speed change (retimed) are left untouched too.
+- Clips with a speed change (retimed, or a frame rate conformed by changing speed) are left untouched too, because their timing no longer matches the recording.
 - Whisper sometimes misses a quiet "um". Pause detection doesn't depend on Whisper, so pauses are still cut either way.
 
 ## Troubleshooting

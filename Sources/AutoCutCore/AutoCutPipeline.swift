@@ -22,7 +22,7 @@ public struct AutoCutResult {
             lines.append("New project: \(report.projectNames.joined(separator: ", "))")
         }
         if !report.skippedClips.isEmpty {
-            lines.append("Left alone (multicam and compound clips aren't supported yet): \(report.skippedClips.count)")
+            lines.append("Left alone (multicam, compound and speed-changed clips aren't supported yet): \(report.skippedClips.count)")
         }
         if report.droppedAttachments > 0 {
             lines.append("Removed \(report.droppedAttachments) marker(s)/connected item(s) from cut clips — run AutoCut before adding titles or B-roll.")
