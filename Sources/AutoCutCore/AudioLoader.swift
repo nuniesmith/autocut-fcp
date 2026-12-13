@@ -54,6 +54,7 @@ public enum AudioLoader {
         var samples: [Float] = []
         samples.reserveCapacity(Int((range.duration * sampleRate).rounded()))
         while let buffer = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             let length = CMBlockBufferGetDataLength(block)
             guard length > 0 else { continue }

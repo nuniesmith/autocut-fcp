@@ -4,12 +4,16 @@ AutoCut removes long pauses and filler words ("um", "uh", "er", "hmm") from a Fi
 
 Your original project is never changed. AutoCut makes a new project called **"<name> (AutoCut)"** next to it. Each cut is an ordinary edit in that project, so you can drag any edit point back out if a cut is too tight.
 
-There are two ways to use it:
+## Quick start: standalone Mac app
 
-- **Part A, the command-line tool.** This takes about 15 minutes to set up and is the quickest way to check that the cuts look right. It needs only Xcode installed.
-- **Part B, the Final Cut extension.** This is a panel inside Final Cut: you drag a project onto it, then click "Open in Final Cut Pro". It takes more setup in Xcode.
+With Xcode installed, clone this repository and double-click `install.command` in Finder. It builds and opens `~/Applications/AutoCut.app`. This is a locally signed build for your Mac. To update, quit the app and move the old copy aside first. No Workflow Extensions SDK is needed for the standalone app.
 
-Do Part A first. If something goes wrong there, it's much easier to fix than inside the extension.
+1. In Final Cut, select a project and choose **File > Export XML**. Drop the exported file onto AutoCut.
+2. Watch progress by source interval. Cancel discards the job; an active model load may take time to stop.
+3. Play proposed cuts with half a second of context on each side. Times are seconds from the start of the source file. Uncheck a cut to keep that section in every use of the asset. The summary reflects actual timeline changes after safeguards, which can differ from the proposals.
+4. Choose **Save XML…** or **Open in Final Cut Pro**. Test in a scratch library before using the result for delivery.
+
+For automation use Part A below. For a panel embedded in Final Cut, use Part B. The standalone app does not register an extension.
 
 ---
 
@@ -52,7 +56,7 @@ Useful options:
 | `--padding 0.2` | Leave more breathing room around speech (the default is 0.12 seconds) |
 | `--no-fillers` | Cut pauses only and skip speech recognition (much faster) |
 | `--filler "you know"` | Also cut a word or phrase. You can repeat this option. |
-| `--model large-v3-v20240930_626MB` | Use a more accurate but slower speech model |
+| `--model large-v3-v20240930_626MB` | Try the slower multilingual model |
 | `--threshold -40` | Set the silence level by hand if pauses aren't being detected |
 | `--verbose` | List planned cuts in source time before timeline safeguards |
 | `-o edited.fcpxml` | Choose an output file. AutoCut refuses to overwrite the input XML. |
@@ -114,8 +118,8 @@ Click the blue project icon at the top of the sidebar. Do the following for **bo
 
 ### 8. Use it
 1. Drag a project from the Final Cut browser onto the AutoCut panel.
-2. Wait. The first time, the speech model downloads (about 0.5 GB). After that, a 10-minute video usually takes a minute or two on an M4.
-3. Read the summary, then click **Open in Final Cut Pro**. The new "(AutoCut)" project appears next to the original.
+2. The first run downloads the speech model (about 0.5 GB for small.en).
+3. Review the proposed cuts as in Quick start, then click **Open in Final Cut Pro**.
 
 ---
 
@@ -124,7 +128,7 @@ Click the blue project icon at the top of the sidebar. Do the following for **bo
 - ✅ Regular video or audio clips in the main storyline. This is the usual talking-head setup.
 - ✅ **Synchronized clips (camera plus a separate mic).** Cuts are decided from the mic recording, the clean audio. Every cut piece keeps both camera and mic inside, still in sync. If the mic started late or stopped early, the parts it didn't record are left alone.
 - ✅ Effects and color on a clip are kept on every cut piece.
-- ⚠️ **Run AutoCut first, before adding titles, B-roll, music or markers.** Anything attached to a clip that gets cut is removed, because its timing no longer lines up. On a synchronized clip, titles, markers and clips above it are removed; the mic and anything below it stay.
+- Connected titles, B-roll and markers stay on the piece containing their anchor. If the anchor would disappear, AutoCut leaves the parent clip uncut and warns you. Check items extending across edits: their durations don't shrink with the parent. Synchronized clip internals, including lower audio lanes, stay with each piece.
 - ⚠️ Transitions next to a cut are removed.
 - ❌ Multicam clips and compound clips are left untouched for now. They're listed in the summary.
 - Clips with a speed change (retimed, or a frame rate conformed by changing speed) are left untouched too, because their timing no longer matches the recording.
@@ -149,8 +153,25 @@ If something fails, copy the exact error message (from Xcode's error list, or th
 
 1. **Read the project.** Final Cut sends the project as FCPXML. AutoCut finds each clip in the main storyline and the video file behind it.
 2. **Find pauses.** AutoCut reads only the portions of each recording used in the timeline, one minute at a time. It measures loudness every 20 ms and works out the background-noise level automatically. Quiet stretches longer than the minimum pause are marked to cut, minus the padding.
-3. **Find fillers.** Whisper transcribes the audio with a time for every word. It's given a prompt full of "um"s so it writes them down instead of tidying them away. Any filler word becomes a cut that stops exactly at the neighbouring words.
+3. **Find fillers.** Whisper estimates word times with a prompt that encourages literal transcription. AutoCut limits cuts using neighboring word estimates. Review before exporting: Whisper can omit fillers or place a boundary inside speech.
 4. **Rebuild the timeline.** Each clip is split into the pieces worth keeping. Every edit is snapped to a frame boundary, the pieces are laid end to end, and the result is saved as a new project.
+
+## Whisper benchmark and release checks
+
+On an Apple Silicon cloud Mac, WhisperKit 1.1.1 processed 27 English clips totaling 174.4 seconds. Each release run loaded a cached model once and transcribed clips sequentially. Transcription time excludes decoding the media and loading the model. CPU time and peak resident memory cover the whole process.
+
+| Model | Load | Transcription | CPU (user + system) | Peak RSS | Human um/uh tokens | Timed synthetic hits | Median boundary error |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| small.en | 1.78 s | 49.73 s | 63.59 s | 641 MiB | 10/11 | 17/18 | 33 ms |
+| large-v3-v20240930_626MB | 6.09 s | 79.51 s | 106.90 s | 2,152 MiB | 10/11 | 15/18 | 170 ms |
+
+The first 20 [DisfluencySpeech](https://huggingface.co/datasets/amaai-lab/DisfluencySpeech) test clips contained 11 um/uh tokens in `transcript_a`. Both models found fillers in all seven positive clips and proposed none in the 13 negatives or the Whisper JFK control. Token counts are per clip, not human-verified word boundaries. Adjacent fillers can merge into one cut.
+
+The six timing clips used macOS Samantha, Daniel and Aman saying isolated phrases with 250 ms gaps, clean and with 10 dB Gaussian noise. A hit means the planned cut overlapped the labeled um, uh or hmm. Errors compare both padded cut edges against trimmed phrase edges for hits only, before frame snapping. A hit can still clip speech. These short samples favor **small.en** for English but don't predict performance on a full production timeline.
+
+Run `AUTOCUT_TEST_MODEL=small.en swift test --filter WhisperIntegrationTests` on macOS to check first and repeat recognition with the Samantha voice. Substitute the large model ID to test it. The test downloads the selected model if needed. Rerun both before changing the WhisperKit pin: word alignment depends on how this version handles prompt tokens.
+
+Sample inputs and outputs passed FCPXML 1.11 and 1.14 DTD validation. Before release, import real exports in Final Cut, check camera/mic sync and connected items across cuts, and test the embedded panel with Apple's SDK. DTD validation cannot establish playback or host compatibility. Public distribution also requires Developer ID signing and notarization.
 
 ## Automatic build checks (GitHub Actions)
 
@@ -167,6 +188,8 @@ Sources/AutoCutCore/          The engine
   AudioLoader.swift             pulls audio out of video files
   AutoCutPipeline.swift         runs the whole job
 Sources/autocut/main.swift    Command-line tool
+Sources/AutoCutDesktop/       Standalone SwiftUI app sharing the extension panel
+install.command               Local build and installation
 Tests/                        Unit tests (swift test)
 Extension/                    Files for the Final Cut extension target
 .github/workflows/build.yml   macOS + Linux build checks

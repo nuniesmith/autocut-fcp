@@ -83,7 +83,9 @@ if settings.cutFillers { print("Note: speech model not available on this platfor
 #endif
 
 do {
-    let result = try await pipeline.run(fcpxml: data) { print($0) }
+    let result = try await pipeline.run(fcpxml: data) { fraction, message in
+        print("\(Int(fraction * 100))% \(message)")
+    }
     try result.fcpxml.write(to: outURL, options: .atomic)
     print("")
     print(result.summary)

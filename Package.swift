@@ -14,7 +14,7 @@ import PackageDescription
 
 #if os(macOS)
 let packageDependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", from: "1.1.0"),
+    .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", exact: "1.1.1"),
 ]
 let coreDependencies: [Target.Dependency] = [
     .product(name: "WhisperKit", package: "argmax-oss-swift"),
@@ -25,6 +25,7 @@ let macOnlyTargets: [Target] = [
     .target(name: "AutoCutPanelCheck", dependencies: ["AutoCutCore"],
             path: "Extension", exclude: ["AutoCutExtension.entitlements"],
             sources: ["AutoCutPanel.swift"]),
+    .executableTarget(name: "AutoCutDesktop", dependencies: ["AutoCutPanelCheck"]),
 ]
 #else
 let packageDependencies: [Package.Dependency] = []

@@ -27,11 +27,11 @@ jobs:
           key: spm-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
           restore-keys: spm-${{ runner.os }}-
 
-      - name: Build everything (engine, Terminal tool, Final Cut panel)
-        run: swift build --build-tests
+      - name: Build engine, Terminal tool, desktop app and tests with locked dependencies
+        run: swift build --build-tests --disable-automatic-resolution
 
-      - name: Check the Final Cut panel compiles
-        run: swift build --target AutoCutPanelCheck
+      - name: Check the desktop app and shared Final Cut panel compile
+        run: swift build --product AutoCutDesktop --disable-automatic-resolution
 
       - name: Run tests
         run: swift test --skip-build

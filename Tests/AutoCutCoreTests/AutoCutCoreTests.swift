@@ -4,6 +4,35 @@ import FoundationXML
 #endif
 @testable import AutoCutCore
 
+#if os(macOS)
+final class WhisperIntegrationTests: XCTestCase {
+    func testFirstAndRepeatedPromptAlignment() async throws {
+        guard let model = ProcessInfo.processInfo.environment["AUTOCUT_TEST_MODEL"] else {
+            throw XCTSkip("Set AUTOCUT_TEST_MODEL to download and run Whisper locally")
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aiff")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-v", "Samantha", "-o", file.path,
+                         "Um, I think, uh, we should go to the market. No, not today. Hmm, maybe tomorrow."]
+        try say.run()
+        say.waitUntilExit()
+        XCTAssertEqual(say.terminationStatus, 0)
+        let samples = try await AudioLoader.loadMono(url: file, range: TimeRange(0, 15))
+        let duration = Double(samples.count) / AudioLoader.sampleRate
+        let transcriber = WhisperTranscriber(model: model)
+        for _ in 0..<2 {
+            let words = try await transcriber.words(for: samples)
+            let cuts = CutPlanner.plan(duration: duration, silences: [], words: words, settings: AutoCutSettings()).cuts
+            XCTAssertTrue(cuts.contains { $0.range.start < 0.5 && $0.range.end < 0.9 })
+            XCTAssertTrue(cuts.contains { $0.range.start > 0.9 && $0.range.end < 2 })
+            XCTAssertGreaterThan(try XCTUnwrap(words.last).end, duration - 1.5)
+        }
+    }
+}
+#endif
+
 final class RationalTests: XCTestCase {
     func testParseAndFormat() {
         XCTAssertEqual(Rational(fcpxml: "1001/30000s"), Rational(1001, 30000))
@@ -133,8 +162,8 @@ final class FCPXMLTests: XCTestCase {
                         <spine>
                             <asset-clip ref="r2" offset="0s" name="IMG_0420" start="3600s" duration="600600/30000s" format="r1" tcFormat="NDF" audioRole="dialogue">
                                 <adjust-volume amount="2dB"/>
-                                <marker start="3605s" duration="1001/30000s" value="Marker 1"/>
                                 <title ref="r9" lane="1" offset="3602s" name="Lower third" duration="60060/30000s"/>
+                                <marker start="3610s" duration="1001/30000s" value="Marker 1"/>
                             </asset-clip>
                         </spine>
                     </sequence>
@@ -160,7 +189,6 @@ final class FCPXMLTests: XCTestCase {
 
         XCTAssertEqual(report.clipsCut, 1)
         XCTAssertEqual(report.piecesCreated, 2)
-        XCTAssertEqual(report.droppedAttachments, 2)   // marker + connected title
         XCTAssertEqual(report.projectNames, ["My Video (AutoCut)"])
 
         let doc = try XMLDocument(data: project.xmlData(), options: [])
@@ -183,8 +211,10 @@ final class FCPXMLTests: XCTestCase {
             XCTAssertEqual(st, frame * st.roundedMultiples(of: frame))
             XCTAssertEqual(du, frame * du.roundedMultiples(of: frame))
             XCTAssertEqual(c.elements(forName: "adjust-volume").count, 1)  // effects kept
-            XCTAssertEqual(c.elements(forName: "marker").count, 0)
         }
+        XCTAssertEqual(clips.map { $0.elements(forName: "marker").count }, [0, 1])
+        XCTAssertEqual(clips.map { $0.elements(forName: "title").count }, [1, 0])
+        XCTAssertEqual(clips[1].elements(forName: "marker").first?.attr("start"), "3610s")
 
         let project2 = try doc.nodes(forXPath: "//project").first as! XMLElement
         XCTAssertNil(project2.attr("uid"))
@@ -264,7 +294,6 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(report.clipsCut, 1)
         XCTAssertEqual(report.piecesCreated, 2)
         XCTAssertTrue(report.skippedClips.isEmpty)
-        XCTAssertEqual(report.droppedAttachments, 0)
 
         let doc = try XMLDocument(data: project.xmlData(), options: [])
         let pieces = try doc.nodes(forXPath: "/fcpxml/library/event/project/sequence/spine/sync-clip")
@@ -299,6 +328,12 @@ final class FCPXMLTests: XCTestCase {
         let project = try FCPXMLProject(data: Data(xml.utf8))
         let plan = CutPlan(keep: [TimeRange(0, 3), TimeRange(5, 30)], cuts: [], duration: 30)
         XCTAssertEqual(project.applyCuts(["r3": plan]).clipsCut, 0)
+    }
+
+    func testMutedConnectedSourceFallsBackToCamera() throws {
+        let xml = Self.syncSample.replacingOccurrences(of: "sourceID=\"storyline\"", with: "sourceID=\"connected\"")
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        XCTAssertEqual(project.mediaToAnalyze().map(\.assetID), ["r2"])
     }
 
     func testDisabledMicIsNotUsed() throws {
@@ -363,7 +398,7 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(fade.attr("offset"), "0s")
     }
 
-    func testSyncClipDropsTitlesButKeepsMicBelow() throws {
+    func testSyncClipKeepsOneTitleAndMarkerAndMicInEachPiece() throws {
         // Mic as a direct child of the synced clip (lane -1), plus a title and a
         // marker the user added on top.
         let inner = """
@@ -383,7 +418,6 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(project.mediaToAnalyze().map(\.assetID), ["r3"])
         let report = project.applyCuts(["r3": CutPlan(keep: [TimeRange(2, 7), TimeRange(10, 22)], cuts: [], duration: 30)])
         XCTAssertEqual(report.piecesCreated, 2)
-        XCTAssertEqual(report.droppedAttachments, 2)   // title + marker, once each
 
         let doc = try XMLDocument(data: project.xmlData(), options: [])
         let pieces = try doc.nodes(forXPath: "//project/sequence/spine/sync-clip").compactMap { $0 as? XMLElement }
@@ -392,9 +426,9 @@ final class FCPXMLTests: XCTestCase {
             XCTAssertEqual(p.elements(forName: "asset-clip").map { $0.attr("ref") }, ["r3"])   // mic kept
             XCTAssertEqual(p.elements(forName: "spine").count, 1)
             XCTAssertEqual(p.elements(forName: "sync-source").count, 1)
-            XCTAssertTrue(p.elements(forName: "title").isEmpty)
-            XCTAssertTrue(p.elements(forName: "marker").isEmpty)
         }
+        XCTAssertEqual(pieces.map { $0.elements(forName: "title").count }, [1, 0])
+        XCTAssertEqual(pieces.map { $0.elements(forName: "marker").count }, [1, 0])
     }
 
     func testRejectsNonProject() {
@@ -423,15 +457,25 @@ final class FCPXMLTests: XCTestCase {
         }
     }
 
+    func testRemovedAnchorProtectsConnectedFootage() throws {
+        let xml = Self.sample.replacingOccurrences(of: "<title ref=\"r9\"", with: "<asset-clip ref=\"r2\"")
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(3, 20)], cuts: [])])
+        XCTAssertEqual(report.clipsCut, 0)
+        XCTAssertTrue(report.warnings.first?.contains("anchor") == true)
+        XCTAssertEqual(try project.document.nodes(forXPath: "//asset-clip/asset-clip").count, 1)
+    }
+
+    static let plain = sample.split(separator: "\n").filter { !$0.contains("<marker") && !$0.contains("<title") }.joined(separator: "\n")
+
     func testEmptyEditRestoresOriginalAndWarns() async throws {
         let pipeline = AutoCutPipeline()
         pipeline.audioLoader = { _, _ in [Float](repeating: 0.001, count: 320_320) }
-        let result = try await pipeline.run(fcpxml: Data(Self.sample.utf8))
+        let result = try await pipeline.run(fcpxml: Data(Self.plain.utf8))
         XCTAssertEqual(result.report.newSeconds, 20.02, accuracy: 0.001)
         XCTAssertEqual(result.report.clipsCut, 0)
-        XCTAssertEqual(result.report.droppedAttachments, 0)
         XCTAssertTrue(result.summary.contains("⚠️"))
-        XCTAssertTrue(String(decoding: result.fcpxml, as: UTF8.self).contains("Marker 1"))
+        XCTAssertTrue(String(decoding: result.fcpxml, as: UTF8.self).contains("adjust-volume"))
     }
 
     func testTranscriptionFailureKeepsPauseAnalysis() async throws {
@@ -468,7 +512,12 @@ final class FCPXMLTests: XCTestCase {
             if range.start == 160 { samples.replaceSubrange(0..<6400, with: repeatElement(0, count: 6400)) }
             return samples
         }
-        let result = try await pipeline.run(fcpxml: Data(xml.utf8))
+        var progress: [Double] = []
+        let result = try await pipeline.run(fcpxml: Data(xml.utf8)) { value, _ in progress.append(value) }
+        XCTAssertEqual(progress.first, 0)
+        XCTAssertEqual(progress.last, 1)
+        XCTAssertEqual(progress, progress.sorted())
+        XCTAssertTrue(progress.contains { $0 > 0.5 && $0 < 0.98 })
         XCTAssertEqual(reads, [TimeRange(100, 160), TimeRange(160, 162), TimeRange(1800, 1801)])
         XCTAssertEqual(result.plans["a"]?.cuts.first?.range, TimeRange(159.6, 160.4))
         XCTAssertEqual(result.report.newSeconds, 63.2, accuracy: 0.001)
@@ -496,10 +545,10 @@ final class FCPXMLTests: XCTestCase {
     }
 
     func testLargeEditWarnsButKeepsRemainingFootage() throws {
-        let project = try FCPXMLProject(data: Data(Self.sample.utf8))
+        let project = try FCPXMLProject(data: Data(Self.plain.utf8))
         let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(0, 0.4)], cuts: [])])
         XCTAssertEqual(report.newSeconds, 0.4004, accuracy: 0.001)
-        let result = AutoCutResult(fcpxml: project.xmlData(), report: report, plans: [:], problems: [])
+        let result = AutoCutResult(fcpxml: project.xmlData(), report: report, plans: [:], problems: [], media: [], original: Data(Self.plain.utf8))
         XCTAssertTrue(result.summary.contains("→ <1s"))
         XCTAssertTrue(report.warnings.first?.contains("80%") == true)
     }
@@ -532,6 +581,17 @@ final class FCPXMLTests: XCTestCase {
         }
     }
 
+    func testCancellationDuringDecodeDoesNotExport() async throws {
+        let pipeline = AutoCutPipeline()
+        pipeline.audioLoader = { _, _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return [Float](repeating: 0, count: 32_000)
+        }
+        let job = Task { try await pipeline.run(fcpxml: Data(Self.plain.utf8)) }
+        do { _ = try await job.value; XCTFail("Cancelled edit returned XML") }
+        catch is CancellationError {}
+    }
+
     func testPipelineWithFakeAudioAndTranscript() async throws {
         final class FakeTranscriber: SpeechTranscriber {
             func words(for samples: [Float]) async throws -> [Word] {
@@ -548,7 +608,14 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(result.plans["r2"]?.fillerCount, 1)
         XCTAssertEqual(result.plans["r2"]?.pauseCount, 1)
         XCTAssertTrue(result.summary.contains("1 filler word"))
-        print(result.summary)
+        let cuts = try XCTUnwrap(result.plans["r2"]?.cuts)
+        let reviewed = try await result.reviewed(excluding: ["r2": [cuts[0].range]])
+        XCTAssertEqual(reviewed.report.fillersRemoved, 0)
+        XCTAssertEqual(reviewed.report.pausesRemoved, 1)
+        let restored = try await result.reviewed(excluding: ["r2": Set(cuts.map(\.range))])
+        XCTAssertEqual(restored.report.clipsCut, 0)
+        XCTAssertEqual(restored.report.projectNames, ["My Video (AutoCut)"])
+        XCTAssertEqual(restored.report.newSeconds, 20.02, accuracy: 0.001)
     }
 }
 

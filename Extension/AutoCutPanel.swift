@@ -10,6 +10,7 @@
 //      The original project is never changed.
 
 import AppKit
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import AutoCutCore
@@ -35,12 +36,20 @@ final class AutoCutModel: ObservableObject {
     enum Phase {
         case idle
         case working(String)
-        case done(AutoCutResult, URL)
+        case done(AutoCutResult)
         case failed(String)
     }
 
     @Published var phase: Phase = .idle
     @Published var exportError: String?
+    @Published var progress = 0.0
+    @Published var cancelling = false
+    @Published var updating = false
+    @Published var excluded: [String: Set<TimeRange>] = [:]
+    @Published var reviewed: AutoCutResult?
+    private var job: Task<Void, Never>?
+    private let player = AVPlayer()
+    @Published private(set) var previewItem: AVPlayerItem?
     @Published var settings: AutoCutSettings {
         didSet { saveSettings() }
     }
@@ -77,6 +86,8 @@ final class AutoCutModel: ObservableObject {
     func process(fcpxml data: Data) {
         guard !isWorking else { return }
         exportError = nil
+        progress = 0
+        cancelling = false
         phase = .working("Starting…")
 
         // Rebuild the pipeline only if the model changed.
@@ -89,26 +100,66 @@ final class AutoCutModel: ObservableObject {
         runID += 1
         let run = runID
 
-        Task {
+        job = Task {
+            defer { job = nil }
             do {
-                let result = try await pipeline.run(fcpxml: data) { message in
+                let result = try await pipeline.run(fcpxml: data) { fraction, message in
                     Task { @MainActor in
                         // Progress messages hop to the main actor separately and can
                         // arrive after the result; never let one undo .done/.failed.
-                        guard self.runID == run, self.isWorking else { return }
+                        guard self.runID == run, self.isWorking, !self.cancelling, fraction >= self.progress else { return }
+                        self.progress = fraction
                         self.phase = .working(message)
                     }
                 }
-                let url = try Self.writeTemporary(result)
-                self.phase = .done(result, url)
+                try Task.checkCancellation()
+                self.phase = .done(result)
             } catch {
-                self.phase = .failed(error.localizedDescription)
+                self.phase = Task.isCancelled ? .idle : .failed(error.localizedDescription)
             }
         }
     }
 
+    func cancel() {
+        cancelling = true
+        job?.cancel()
+    }
+
+    func include(_ enabled: Bool, asset: String, range: TimeRange) {
+        guard case .done(let original) = phase, !updating else { return }
+        let previous = excluded
+        if enabled { excluded[asset]?.remove(range) }
+        else { excluded[asset, default: []].insert(range) }
+        updating = true
+        exportError = nil
+        Task {
+            defer { updating = false }
+            do { reviewed = try await original.reviewed(excluding: excluded) }
+            catch {
+                excluded = previous
+                exportError = error.localizedDescription
+            }
+        }
+    }
+
+    func preview(_ url: URL, range: TimeRange) {
+        let item = AVPlayerItem(url: url)
+        previewItem = item
+        item.forwardPlaybackEndTime = CMTime(seconds: range.end + 0.5, preferredTimescale: 16000)
+        player.replaceCurrentItem(with: item)
+        player.seek(to: CMTime(seconds: max(0, range.start - 0.5), preferredTimescale: 16000),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+        player.play()
+    }
+
+    func stopPreview() {
+        player.replaceCurrentItem(with: nil)
+        previewItem = nil
+    }
+
     /// Imports the new project into Final Cut Pro.
-    func openInFinalCut(_ url: URL) {
+    func openInFinalCut(_ result: AutoCutResult) {
+        stopPreview()
         exportError = nil
         let run = runID
         let ws = NSWorkspace.shared
@@ -118,6 +169,9 @@ final class AutoCutModel: ObservableObject {
             exportError = "Couldn't find Final Cut Pro. Use \"Save XML…\" and import it with File > Import > XML."
             return
         }
+        let url: URL
+        do { url = try Self.writeTemporary(result) }
+        catch { exportError = error.localizedDescription; return }
         ws.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             if let error {
                 Task { @MainActor in
@@ -129,9 +183,10 @@ final class AutoCutModel: ObservableObject {
     }
 
     /// Fallback: save the .fcpxml somewhere and import it by hand.
-    func saveAs(_ result: AutoCutResult, suggestedName: String) {
+    func saveAs(_ result: AutoCutResult) {
+        stopPreview()
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedName
+        panel.nameFieldStringValue = Self.filename(result)
         panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
         guard panel.runModal() == .OK, let dest = panel.url else { return }
         do {
@@ -142,7 +197,12 @@ final class AutoCutModel: ObservableObject {
         }
     }
 
-    func reset() { phase = .idle }
+    func reset() {
+        stopPreview()
+        excluded = [:]
+        reviewed = nil
+        phase = .idle
+    }
 
     private func saveSettings() {
         if let data = try? JSONEncoder().encode(settings) {
@@ -150,12 +210,14 @@ final class AutoCutModel: ObservableObject {
         }
     }
 
+    private static func filename(_ result: AutoCutResult) -> String {
+        (result.report.projectNames.first ?? "AutoCut").replacingOccurrences(of: "/", with: "-") + ".fcpxml"
+    }
+
     private static func writeTemporary(_ result: AutoCutResult) throws -> URL {
-        let name = (result.report.projectNames.first ?? "AutoCut")
-            .replacingOccurrences(of: "/", with: "-")
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AutoCut", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(name).appendingPathExtension("fcpxml")
+        let url = dir.appendingPathComponent(filename(result))
         try result.fcpxml.write(to: url)
         return url
     }
@@ -163,45 +225,50 @@ final class AutoCutModel: ObservableObject {
 
 // MARK: - UI
 
-struct AutoCutPanel: View {
+public struct AutoCutPanel: View {
+    public init() {}
     @StateObject private var model = AutoCutModel()
     @State private var isTargeted = false
 
     static let models: [(id: String, label: String)] = [
         ("small.en", "Fast (small.en)"),
-        ("large-v3-v20240930_626MB", "Most accurate (large v3)"),
+        ("large-v3-v20240930_626MB", "Large v3 (slower)"),
     ]
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("AutoCut").font(.title2.bold())
-            Text("Removes pauses and \"um\"/\"uh\" from a project. Your original project isn't changed.")
-                .font(.callout).foregroundStyle(.secondary)
-
-            if !model.hasResult { dropArea }
-
-            GroupBox("Settings") {
-                VStack(alignment: .leading, spacing: 10) {
-                    labeledSlider("Cut pauses longer than", value: $model.settings.minPause, range: 0.3...2.0)
-                    labeledSlider("Keep around speech", value: $model.settings.padding, range: 0.0...0.4)
-                    Toggle("Cut filler words (um, uh, er, hmm)", isOn: $model.settings.cutFillers)
-                    if model.settings.cutFillers {
-                        Picker("Speech model", selection: $model.settings.model) {
-                            ForEach(Self.models, id: \.id) { Text($0.label).tag($0.id) }
-                        }
-                        TextField("Also cut (comma-separated), e.g. you know, like", text: $model.extraFillersText)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                }
-                .padding(6)
+            if !model.hasResult {
+                Text("Removes pauses and \"um\"/\"uh\" from a project. Your original project isn't changed.")
+                    .font(.callout).foregroundStyle(.secondary)
+                dropArea
+                settings
             }
-            .disabled(model.isWorking)
-
             status
             Spacer(minLength: 0)
         }
         .padding(16)
-        .frame(minWidth: 340, minHeight: 500)
+        .frame(minWidth: 360, minHeight: 550)
+        .onDisappear { model.stopPreview() }
+    }
+
+    private var settings: some View {
+        GroupBox("Settings") {
+            VStack(alignment: .leading, spacing: 10) {
+                labeledSlider("Cut pauses longer than", value: $model.settings.minPause, range: 0.3...2.0)
+                labeledSlider("Keep around speech", value: $model.settings.padding, range: 0.0...0.4)
+                Toggle("Cut filler words (um, uh, er, hmm)", isOn: $model.settings.cutFillers)
+                if model.settings.cutFillers {
+                    Picker("Speech model", selection: $model.settings.model) {
+                        ForEach(Self.models, id: \.id) { Text($0.label).tag($0.id) }
+                    }
+                    TextField("Also cut (comma-separated), e.g. you know, like", text: $model.extraFillersText)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+            .padding(6)
+        }
+        .disabled(model.isWorking)
     }
 
     private var dropArea: some View {
@@ -229,30 +296,73 @@ struct AutoCutPanel: View {
         case .idle:
             EmptyView()
         case .working(let message):
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(message).font(.callout).lineLimit(3)
-            }
-        case .done(let result, let url):
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading) {
+                Text(model.cancelling ? "Cancelling…" : message).font(.callout).lineLimit(2)
                 HStack {
-                    Button("Open in Final Cut Pro") { model.openInFinalCut(url) }
-                        .keyboardShortcut(.defaultAction)
-                    Button("Save XML…") { model.saveAs(result, suggestedName: url.lastPathComponent) }
-                    Spacer()
-                    Button("Done") { model.reset() }
+                    ProgressView(value: model.progress)
+                    Text(model.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                    Button("Cancel") { model.cancel() }.disabled(model.cancelling)
                 }
-                .controlSize(.small)
+            }
+        case .done(let original):
+            let result = model.reviewed ?? original
+            VStack(alignment: .leading, spacing: 10) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         if let message = model.exportError {
                             Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                         }
-                        Text(result.summary)
+                        Text(result.summary).textSelection(.enabled)
+                        if original.plans.values.contains(where: { !$0.cuts.isEmpty }) {
+                            Divider()
+                            Text("Review proposed cuts").font(.headline)
+                            Text("Listen with half a second on each side. Uncheck to keep that audio everywhere this source appears.").foregroundStyle(.secondary)
+                            ForEach(original.media, id: \.assetID) { source in
+                                if let cuts = original.plans[source.assetID]?.cuts, !cuts.isEmpty {
+                                    Text(source.name).bold()
+                                    ForEach(cuts, id: \.range) { cut in
+                                        HStack {
+                                            Toggle(cut.reason == .pause ? "Pause" : "Filler", isOn: Binding(
+                                                get: { model.excluded[source.assetID]?.contains(cut.range) != true },
+                                                set: { model.include($0, asset: source.assetID, range: cut.range) }
+                                            )).disabled(model.updating)
+                                            Spacer()
+                                            Text("\(cut.range.description) s").monospacedDigit()
+                                            if let url = source.url {
+                                                Button { model.preview(url, range: cut.range) } label: {
+                                                    Image(systemName: "play.fill")
+                                                }.accessibilityLabel("Listen to \(cut.range.description) seconds")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .font(.callout).textSelection(.enabled)
+                    .font(.callout)
                 }
+                if let item = model.previewItem {
+                    Button("Stop preview") { model.stopPreview() }
+                        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)) { _ in
+                            model.stopPreview()
+                        }
+                        .onReceive(item.publisher(for: \.status).receive(on: RunLoop.main)) { status in
+                            if status == .failed, item === model.previewItem {
+                                model.exportError = item.error?.localizedDescription ?? "Couldn’t play the source audio."
+                                model.stopPreview()
+                            }
+                        }
+                }
+                Divider()
+                HStack {
+                    Button("Open in Final Cut Pro") { model.openInFinalCut(result) }
+                        .keyboardShortcut(.defaultAction)
+                    Button("Save XML…") { model.saveAs(result) }
+                    Spacer()
+                    Button("Done") { model.reset() }
+                }
+                .controlSize(.small).disabled(model.updating)
             }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 8) {

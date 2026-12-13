@@ -26,8 +26,6 @@ public struct EditReport: Sendable {
     public var newSeconds = 0.0
     /// Spine items we don't know how to cut yet (multicam, compound and retimed clips).
     public var skippedClips: [String] = []
-    /// Markers, titles and connected clips removed from cut clips.
-    public var droppedAttachments = 0
     public var droppedTransitions = 0
     public var warnings: [String] = []
 }
@@ -122,7 +120,7 @@ public final class FCPXMLProject {
         let start = Rational(fcpxml: sync.attr("start")) ?? .zero
         guard let duration = Rational(fcpxml: sync.attr("duration")) else { return nil }
         func muted(_ element: XMLElement) -> Bool {
-            let roles = element.elements(forName: "audio-role-source")
+            let roles = element.elements(forName: "audio-role-source") + element.elements(forName: "audio-channel-source")
             return !roles.isEmpty && roles.allSatisfy { $0.attr("active") == "0" }
         }
         let mutedSources = Set(sync.elements(forName: "sync-source").filter(muted).compactMap { $0.attr("sourceID") })
@@ -145,8 +143,9 @@ public final class FCPXMLProject {
                     let local = offset - shift
                     let bounds = TimeRange(max(coverage.start, local.seconds), min(coverage.end, (local + length).seconds))
                     guard bounds.duration > 0 else { continue }
-                    let sourceID = child.attr("srcID") ?? (el.name == "spine" ? "storyline" : ref)
-                    if asset.attr("hasAudio") != "0", !muted(child), !mutedSources.contains(sourceID) {
+                    let sourceID = el.name == "spine" ? "storyline" : "connected"
+                    if asset.attr("hasAudio") != "0", child.attr("srcEnable") != "video",
+                       !muted(child), !mutedSources.contains(sourceID) {
                         candidates.append(Candidate(assetID: ref, shift: childShift,
                                                     audioOnly: asset.attr("hasVideo") != "1", coverage: bounds))
                     }
@@ -219,7 +218,7 @@ public final class FCPXMLProject {
                     if let ref = item.attr("ref"), let plan = plans[ref] {
                         let assetStart = Rational(fcpxml: assets[ref]?.attr("start")) ?? .zero
                         pieces = split(item, plan: plan, fileToLocal: assetStart,
-                                       defaultStart: assetStart, stripAttachments: true,
+                                       defaultStart: assetStart,
                                        frame: frame, report: &report)
                     }
                 case "sync-clip":
@@ -227,7 +226,7 @@ public final class FCPXMLProject {
                         // The synced clip's contents (camera + mic) stay intact; each piece
                         // is the same synced clip showing a different stretch of it.
                         pieces = split(item, plan: plan, fileToLocal: source.fileToLocal,
-                                       defaultStart: .zero, stripAttachments: true,
+                                       defaultStart: .zero,
                                        keepAssetIDs: [source.assetID], coverage: source.coverage,
                                        frame: frame, report: &report)
                     } else {
@@ -309,12 +308,10 @@ public final class FCPXMLProject {
     /// - Parameters:
     ///   - fileToLocal: item time = seconds into the analysed file + this
     ///   - defaultStart: the item's start when the attribute is missing
-    ///   - stripAttachments: remove markers, titles and connected clips, which would
-    ///     otherwise be copied into every piece
     ///   - keepAssetIDs: for synchronized clips, the analysed recording, which is
     ///     never stripped
     private func split(_ item: XMLElement, plan: CutPlan, fileToLocal: Rational,
-                       defaultStart: Rational, stripAttachments: Bool,
+                       defaultStart: Rational,
                        keepAssetIDs: Set<String> = [], coverage: TimeRange? = nil,
                        frame: Rational, report: inout EditReport) -> [XMLElement] {
         guard let itemDuration = Rational(fcpxml: item.attr("duration")) else { return [item] }
@@ -332,15 +329,6 @@ public final class FCPXMLProject {
         if coveredEnd < itemEnd.seconds { keep.append(TimeRange(coveredEnd, itemEnd.seconds)) }
         keep = CutPlanner.mergeRanges(keep)
 
-        // A tidied copy of the item that each piece is cloned from.
-        let template = item.copy() as! XMLElement
-        // Split-edit audio (J/L cuts) no longer lines up after cutting.
-        template.removeAttribute(forName: "audioStart")
-        template.removeAttribute(forName: "audioDuration")
-        let dropped = !stripAttachments ? 0
-            : item.name == "sync-clip" ? stripSyncClipAttachments(template, keep: keepAssetIDs)
-            : stripTimedChildren(template)
-
         func clippedFrames(_ range: TimeRange) -> (Rational, Rational)? {
             let a = max(range.start, itemStart.seconds), b = min(range.end, itemEnd.seconds)
             guard b > a else { return nil }
@@ -349,18 +337,42 @@ public final class FCPXMLProject {
             return start < end ? (start, end) : nil
         }
 
+        let spans = keep.compactMap(clippedFrames)
+        if spans.count == 1, spans[0].0 == itemStart, spans[0].1 == itemEnd { return [item] }
+
+        // Attachment times are in the parent's source clock. They follow the
+        // edit automatically if copied only to the piece containing their anchor.
+        let markers: Set<String> = ["marker", "chapter-marker", "keyword", "rating", "analysis-marker", "hidden-clip-marker"]
+        var owners: [Int: Int] = [:]
+        for (index, node) in (item.children ?? []).enumerated() {
+            guard let child = node as? XMLElement, let name = child.name else { continue }
+            let marker = markers.contains(name)
+            if !marker {
+                if item.name == "sync-clip" {
+                    if let ref = child.attr("ref"), keepAssetIDs.contains(ref) { continue }
+                    if name != "title" && name != "caption" && (Int(child.attr("lane") ?? "") ?? 0) <= 0 { continue }
+                } else if child.attr("lane") == nil && child.attr("offset") == nil { continue }
+            }
+            guard let anchor = Rational(fcpxml: child.attr(marker ? "start" : "offset")),
+                  let owner = spans.firstIndex(where: { $0.0 <= anchor && anchor < $0.1 }) else {
+                report.warnings.append("\(item.attr("name") ?? "Clip"): left uncut to preserve a \(name) whose anchor would be removed.")
+                return [item]
+            }
+            owners[index] = owner
+        }
+        let template = item.copy() as! XMLElement
+        template.removeAttribute(forName: "audioStart")
+        template.removeAttribute(forName: "audioDuration")
+        let indices = owners.keys.sorted(by: >)
         var pieces: [XMLElement] = []
-        for range in keep {
-            guard let (start, end) = clippedFrames(range) else { continue }
+        for (index, (start, end)) in spans.enumerated() {
             let piece = template.copy() as! XMLElement
+            for child in indices where owners[child] != index { piece.removeChild(at: child) }
             piece.set("start", start.fcpxml)
             piece.set("duration", (end - start).fcpxml)
             pieces.append(piece)
         }
 
-        let unchanged = pieces.count == 1 && pieces[0].attr("start") == itemStart.fcpxml
-            && pieces[0].attr("duration") == itemDuration.fcpxml
-        if unchanged { return [item] }
         // A recording may appear several times, each with different in/out points.
         for cut in plan.cuts {
             let local = TimeRange(max(coveredStart, cut.range.start + shift), min(coveredEnd, cut.range.end + shift))
@@ -370,42 +382,7 @@ public final class FCPXMLProject {
             case .filler: report.fillersRemoved += 1
             }
         }
-        report.droppedAttachments += dropped
         return pieces
-    }
-
-    /// Removes children that sit at a time inside the clip (markers, keywords,
-    /// connected clips, titles). Effects and adjustments are kept.
-    private func stripTimedChildren(_ el: XMLElement) -> Int {
-        let timedNames: Set<String> = ["marker", "chapter-marker", "keyword", "rating", "analysis-marker"]
-        var removed = 0
-        for (index, child) in (el.children ?? []).enumerated().reversed() {
-            guard let c = child as? XMLElement else { continue }
-            if timedNames.contains(c.name ?? "") || c.attr("offset") != nil || c.attr("lane") != nil {
-                el.removeChild(at: index)
-                removed += 1
-            }
-        }
-        return removed
-    }
-
-    /// For a synchronized clip, removes only what was attached on top of it: markers,
-    /// titles, and clips or storylines in lanes above it (B-roll). Its own contents
-    /// stay: the main storyline, the sync settings, and clips below it, which is
-    /// where Final Cut puts the separate mic recording.
-    private func stripSyncClipAttachments(_ el: XMLElement, keep: Set<String>) -> Int {
-        let timedNames: Set<String> = ["marker", "chapter-marker", "keyword", "rating", "analysis-marker"]
-        var removed = 0
-        for (index, child) in (el.children ?? []).enumerated().reversed() {
-            guard let c = child as? XMLElement, let name = c.name else { continue }
-            if let ref = c.attr("ref"), keep.contains(ref), name != "title" { continue }
-            let lane = Int(c.attr("lane") ?? "") ?? 0
-            if timedNames.contains(name) || name == "title" || lane > 0 {
-                el.removeChild(at: index)
-                removed += 1
-            }
-        }
-        return removed
     }
 
     /// True for clips whose time doesn't run 1:1 with their media: a speed change
