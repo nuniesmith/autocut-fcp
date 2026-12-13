@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# No services or credentials to refresh. Check the restored toolchain.
+swift --version

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Swift 6.0 uses gold by default. Debian 13 split it out of binutils.
+if ! command -v ld.gold >/dev/null; then
+    echo 'Installing the gold linker'
+    time sudo apt-get update -qq
+    time sudo apt-get install -y --no-install-recommends binutils-gold
+fi
+
+# Match the Linux CI job. WhisperKit and the panel are macOS-only.
+release=swift-6.0.3-RELEASE
+toolchain=$release-debian12
+if [[ ! -x /opt/$toolchain/usr/bin/swift ]]; then
+    echo "Installing $toolchain"
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT
+    time curl --compressed -fsSL --retry 3 \
+        "https://download.swift.org/${release,,}/debian12/$release/$toolchain.tar.gz" \
+        -o "$staging/swift.tar.gz"
+    echo "6f78203e4b0037c8ecfae89096433eb0ef198d20ae4b2ebfadf3c04209d2cde2  $staging/swift.tar.gz" | sha256sum -c -
+    time tar -xzf "$staging/swift.tar.gz" -C "$staging"
+    sudo mv "$staging/$toolchain" /opt/
+fi
+
+sudo ln -sfn /opt/"$toolchain"/usr/bin/swift* /usr/local/bin/
+swift --version
+echo 'Preparing the Linux package and tests'
+time swift build --build-tests
