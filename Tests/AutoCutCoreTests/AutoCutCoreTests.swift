@@ -72,6 +72,21 @@ final class CutPlannerTests: XCTestCase {
         XCTAssertTrue(plan.cuts.isEmpty)
     }
 
+    func testShortWordBetweenFillersSurvivesCleanup() {
+        let words = [Word("um", 0, 0.4), Word("no", 0.4, 0.6), Word("uh", 0.6, 1), Word("yes", 1, 2)]
+        let plan = CutPlanner.plan(duration: 2, silences: [], words: words, settings: AutoCutSettings())
+        XCTAssertEqual(plan.keep, [TimeRange(0.4, 0.6), TimeRange(1, 2)])
+        XCTAssertEqual(plan.fillerCount, 2)
+    }
+
+    func testMergedGapRetainsFillerReasonWithoutAffectingLaterPauses() {
+        var settings = AutoCutSettings(); settings.padding = 0
+        let plan = CutPlanner.plan(duration: 6, silences: [TimeRange(1, 2), TimeRange(4, 5)],
+                                   words: [Word("uh", 2.1, 2.5)], settings: settings)
+        XCTAssertEqual(plan.cuts.map(\.reason), [.filler, .pause])
+        XCTAssertEqual(plan.cuts.first?.range, TimeRange(1, 2.54))
+    }
+
     func testTinyKeepPiecesDropped() {
         var s = AutoCutSettings(); s.minPause = 0.5; s.padding = 0; s.minKeep = 0.25
         // A 0.1 s blip between two pauses should disappear into one cut.
@@ -278,6 +293,21 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(Rational(fcpxml: seq.attr("duration"))!.seconds, 18.02, accuracy: 0.05)
     }
 
+    func testTrimmedMicDoesNotCutOutsideItsTimelineUse() throws {
+        let xml = Self.syncSample.replacingOccurrences(of: "start=\"2s\" duration=\"600600/30000s\"",
+                                                       with: "start=\"2s\" duration=\"1s\"")
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        let plan = CutPlan(keep: [TimeRange(0, 3), TimeRange(5, 30)], cuts: [], duration: 30)
+        XCTAssertEqual(project.applyCuts(["r3": plan]).clipsCut, 0)
+    }
+
+    func testDisabledMicIsNotUsed() throws {
+        let xml = Self.syncSample.replacingOccurrences(of: "lane=\"-1\"", with: "lane=\"-1\" enabled=\"0\"")
+        let project = try FCPXMLProject(data: Data(xml.utf8))
+        XCTAssertFalse(project.mediaToAnalyze().contains { $0.assetID == "r3" })
+        XCTAssertEqual(project.applyCuts(["r3": CutPlan(keep: [], cuts: [])]).clipsCut, 0)
+    }
+
     func testRetimedClipIsLeftAlone() throws {
         let xml = Self.sample.replacingOccurrences(of: "<adjust-volume amount=\"2dB\"/>", with: """
             <timeMap><timept time="0s" value="3600s" interp="smooth2"/><timept time="10s" value="3620s" interp="smooth2"/></timeMap>
@@ -374,7 +404,7 @@ final class FCPXMLTests: XCTestCase {
 
     func testSummaryCountsOnlyPausesInEachTimelineUse() async throws {
         let pipeline = AutoCutPipeline()
-        pipeline.audioLoader = { _ in
+        pipeline.audioLoader = { _, _ in
             [Float](repeating: 0.3, count: 32_000) + [Float](repeating: 0, count: 16_000)
         }
         for copies in 0...2 {
@@ -393,6 +423,115 @@ final class FCPXMLTests: XCTestCase {
         }
     }
 
+    func testEmptyEditRestoresOriginalAndWarns() async throws {
+        let pipeline = AutoCutPipeline()
+        pipeline.audioLoader = { _, _ in [Float](repeating: 0.001, count: 320_320) }
+        let result = try await pipeline.run(fcpxml: Data(Self.sample.utf8))
+        XCTAssertEqual(result.report.newSeconds, 20.02, accuracy: 0.001)
+        XCTAssertEqual(result.report.clipsCut, 0)
+        XCTAssertEqual(result.report.droppedAttachments, 0)
+        XCTAssertTrue(result.summary.contains("⚠️"))
+        XCTAssertTrue(String(decoding: result.fcpxml, as: UTF8.self).contains("Marker 1"))
+    }
+
+    func testTranscriptionFailureKeepsPauseAnalysis() async throws {
+        final class Offline: SpeechTranscriber {
+            func words(for samples: [Float]) async throws -> [Word] { throw URLError(.notConnectedToInternet) }
+        }
+        let pipeline = AutoCutPipeline(transcriber: Offline())
+        pipeline.audioLoader = { _, _ in [Float](repeating: 0.3, count: 32_000) + [Float](repeating: 0, count: 16_000) }
+        let result = try await pipeline.run(fcpxml: Data(Self.sample.utf8))
+        XCTAssertEqual(result.report.pausesRemoved, 1)
+        XCTAssertTrue(result.summary.contains("pauses only"))
+    }
+
+    func testBoundedReadsPreservePauseAcrossChunksAndFileOffsets() async throws {
+        let xml = """
+        <fcpxml><resources><format id="f" frameDuration="1/25s"/>
+        <asset id="a" start="3600s" duration="3600s" src="file:///speech.wav"/></resources>
+        <project><sequence format="f" duration="64s"><spine>
+          <asset-clip ref="a" start="3700s" duration="62s"/>
+          <asset-clip ref="a" start="3701s" duration="1s"/>
+          <asset-clip ref="a" start="5400s" duration="1s"/>
+        </spine></sequence></project></fcpxml>
+        """
+        let pipeline = AutoCutPipeline()
+        pipeline.settings.padding = 0
+        var reads: [TimeRange] = []
+        pipeline.audioLoader = { _, range in
+            reads.append(range)
+            var samples = [Float](repeating: 0.3, count: Int(range.duration * 16_000))
+            if range.end == 160 {
+                samples.replaceSubrange((samples.count - 6400)..., with: repeatElement(0, count: 6400))
+                samples.removeLast(6) // AVFoundation resampling 48 kHz AAC to 16 kHz
+            }
+            if range.start == 160 { samples.replaceSubrange(0..<6400, with: repeatElement(0, count: 6400)) }
+            return samples
+        }
+        let result = try await pipeline.run(fcpxml: Data(xml.utf8))
+        XCTAssertEqual(reads, [TimeRange(100, 160), TimeRange(160, 162), TimeRange(1800, 1801)])
+        XCTAssertEqual(result.plans["a"]?.cuts.first?.range, TimeRange(159.6, 160.4))
+        XCTAssertEqual(result.report.newSeconds, 63.2, accuracy: 0.001)
+    }
+
+    func testOverlappingTranscriptWindowsKeepOneBoundaryWord() async throws {
+        final class Boundary: SpeechTranscriber {
+            func words(for samples: [Float]) async throws -> [Word] {
+                samples.count == 61 * 16_000 ? [Word("um", 59.8, 60.2)] : [Word("um", 0.8, 1.2)]
+            }
+        }
+        let xml = Self.sample.replacingOccurrences(of: "600600/30000s", with: "63s")
+        let pipeline = AutoCutPipeline(transcriber: Boundary())
+        var reads: [TimeRange] = []
+        pipeline.audioLoader = { _, range in
+            reads.append(range)
+            return [Float](repeating: 0.3, count: Int(range.duration * 16_000))
+        }
+        let result = try await pipeline.run(fcpxml: Data(xml.utf8))
+        XCTAssertEqual(reads, [TimeRange(0, 61), TimeRange(59, 63)])
+        XCTAssertEqual(result.report.fillersRemoved, 1)
+        let cut = try XCTUnwrap(result.plans["r2"]?.cuts.first)
+        XCTAssertEqual(cut.range.start, 59.76, accuracy: 0.001)
+        XCTAssertEqual(cut.range.end, 60.24, accuracy: 0.001)
+    }
+
+    func testLargeEditWarnsButKeepsRemainingFootage() throws {
+        let project = try FCPXMLProject(data: Data(Self.sample.utf8))
+        let report = project.applyCuts(["r2": CutPlan(keep: [TimeRange(0, 0.4)], cuts: [])])
+        XCTAssertEqual(report.newSeconds, 0.4004, accuracy: 0.001)
+        let result = AutoCutResult(fcpxml: project.xmlData(), report: report, plans: [:], problems: [])
+        XCTAssertTrue(result.summary.contains("→ <1s"))
+        XCTAssertTrue(report.warnings.first?.contains("80%") == true)
+    }
+
+    func testCLIRejectsInputAliasesBeforeAnalysis() throws {
+        let files = FileManager.default
+        let bundle = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".fcpxmld")
+        try files.createDirectory(at: bundle, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: bundle) }
+        let xml = bundle.appendingPathComponent("Info.fcpxml")
+        let alias = bundle.appendingPathComponent("alias.fcpxml")
+        try Data(Self.sample.utf8).write(to: xml)
+        try files.linkItem(at: xml, to: alias)
+        #if os(macOS)
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        #else
+        let products = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        #endif
+        for input in [xml, bundle] {
+            let task = Process(), errors = Pipe()
+            task.executableURL = products.appendingPathComponent("autocut")
+            task.arguments = [input.path, "--no-fillers", "-o", input == xml ? xml.path : alias.path]
+            task.standardError = errors
+            try task.run()
+            task.waitUntilExit()
+            XCTAssertEqual(task.terminationStatus, 1)
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            XCTAssertTrue(message.contains("won't overwrite"), message)
+            XCTAssertEqual(try Data(contentsOf: xml), Data(Self.sample.utf8))
+        }
+    }
+
     func testPipelineWithFakeAudioAndTranscript() async throws {
         final class FakeTranscriber: SpeechTranscriber {
             func words(for samples: [Float]) async throws -> [Word] {
@@ -403,7 +542,7 @@ final class FCPXMLTests: XCTestCase {
         let speech = (0..<Int(2 * sr)).map { Float(0.3 * sin(Double($0) * 0.1)) }
         let quiet = [Float](repeating: 0, count: Int(3 * sr))
         let pipeline = AutoCutPipeline(transcriber: FakeTranscriber())
-        pipeline.audioLoader = { _ in speech + quiet + speech }   // 7 s total, 3 s pause in the middle
+        pipeline.audioLoader = { _, _ in speech + quiet + speech }   // 7 s total, 3 s pause in the middle
 
         let result = try await pipeline.run(fcpxml: Data(Self.sample.utf8))
         XCTAssertEqual(result.plans["r2"]?.fillerCount, 1)

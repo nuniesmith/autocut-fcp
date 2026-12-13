@@ -11,6 +11,8 @@ public struct MediaReference: Sendable, Hashable {
     /// The asset's own start time (often its timecode, e.g. 3600s = 01:00:00:00).
     public var assetStart: Rational
     public var hasAudio: Bool
+    /// Selected portions in seconds from the beginning of the file.
+    public var ranges: [TimeRange]
 }
 
 /// What the rewrite did, for the summary shown to the user.
@@ -27,6 +29,7 @@ public struct EditReport: Sendable {
     /// Markers, titles and connected clips removed from cut clips.
     public var droppedAttachments = 0
     public var droppedTransitions = 0
+    public var warnings: [String] = []
 }
 
 public enum FCPXMLError: LocalizedError {
@@ -69,27 +72,41 @@ public final class FCPXMLProject {
     /// Every distinct media file whose audio decides the cuts: the file behind each
     /// plain clip, and for synchronized clips the separate mic recording.
     public func mediaToAnalyze() -> [MediaReference] {
-        var seen = Set<String>()
+        var indices: [String: Int] = [:]
         var result: [MediaReference] = []
         for (_, sequence) in projectSequences() {
             for clip in spineItems(of: sequence) {
-                if Self.isRetimed(clip) { continue }   // left alone by applyCuts
-                let ref: String?
-                switch clip.name {
-                case "asset-clip": ref = clip.attr("ref")
-                case "sync-clip": ref = syncAudioSource(clip)?.assetID
-                default: ref = nil
+                guard !Self.isRetimed(clip), clip.attr("enabled") != "0",
+                      let duration = Rational(fcpxml: clip.attr("duration")) else { continue }
+                let ref: String, range: TimeRange
+                if clip.name == "sync-clip", let source = syncAudioSource(clip) {
+                    ref = source.assetID
+                    range = TimeRange(source.coverage.start - source.fileToLocal.seconds,
+                                      source.coverage.end - source.fileToLocal.seconds)
+                } else if clip.name == "asset-clip", let id = clip.attr("ref") {
+                    ref = id
+                    let origin = Rational(fcpxml: assets[id]?.attr("start")) ?? .zero
+                    let start = (Rational(fcpxml: clip.attr("start")) ?? origin) - origin
+                    range = TimeRange(start.seconds, (start + duration).seconds)
+                } else { continue }
+                guard let asset = assets[ref] else { continue }
+                let end = Rational(fcpxml: asset.attr("duration"))?.seconds ?? range.end
+                let used = TimeRange(max(0, range.start), min(end, range.end))
+                guard used.duration > 0 else { continue }
+                if let index = indices[ref] {
+                    result[index].ranges.append(used)
+                    continue
                 }
-                guard let ref, !seen.contains(ref), let asset = assets[ref] else { continue }
-                seen.insert(ref)
+                indices[ref] = result.count
                 result.append(MediaReference(
                     assetID: ref,
                     name: asset.attr("name") ?? clip.attr("name") ?? ref,
                     url: mediaURL(of: asset),
                     assetStart: Rational(fcpxml: asset.attr("start")) ?? .zero,
-                    hasAudio: asset.attr("hasAudio") != "0"))
+                    hasAudio: asset.attr("hasAudio") != "0", ranges: [used]))
             }
         }
+        for i in result.indices { result[i].ranges = CutPlanner.mergeRanges(result[i].ranges) }
         return result
     }
 
@@ -99,42 +116,53 @@ public final class FCPXMLProject {
     /// Prefers an audio-only clip inside it (the separate mic), otherwise the
     /// camera clip. Returns `fileToLocal` such that
     /// `syncClipTime = secondsIntoFile + fileToLocal`.
-    func syncAudioSource(_ sync: XMLElement) -> (assetID: String, fileToLocal: Rational)? {
-        struct Candidate { var assetID: String; var shift: Rational; var audioOnly: Bool }
+    private func syncAudioSource(_ sync: XMLElement) -> (assetID: String, fileToLocal: Rational, coverage: TimeRange)? {
+        struct Candidate { var assetID: String; var shift: Rational; var audioOnly: Bool; var coverage: TimeRange }
         var candidates: [Candidate] = []
+        let start = Rational(fcpxml: sync.attr("start")) ?? .zero
+        guard let duration = Rational(fcpxml: sync.attr("duration")) else { return nil }
+        func muted(_ element: XMLElement) -> Bool {
+            let roles = element.elements(forName: "audio-role-source")
+            return !roles.isEmpty && roles.allSatisfy { $0.attr("active") == "0" }
+        }
+        let mutedSources = Set(sync.elements(forName: "sync-source").filter(muted).compactMap { $0.attr("sourceID") })
 
         // `shift` turns a time in the current element's timeline into a time in the
         // child's media: childTime = parentTime + (child.start - child.offset).
-        func walk(_ el: XMLElement, shift: Rational) {
+        func walk(_ el: XMLElement, shift: Rational, coverage: TimeRange) {
             for case let child as XMLElement in el.children ?? [] {
+                guard child.attr("enabled") != "0" else { continue }
                 switch child.name {
                 case "spine":
-                    walk(child, shift: shift)
+                    walk(child, shift: shift, coverage: coverage)
                 case "asset-clip":
-                    guard let ref = child.attr("ref"), let asset = assets[ref] else { continue }
-                    // Retimed clips (speed changes) can't be mapped with a simple shift.
-                    if !child.elements(forName: "timeMap").isEmpty { continue }
+                    guard let ref = child.attr("ref"), let asset = assets[ref], !Self.isRetimed(child),
+                          let length = Rational(fcpxml: child.attr("duration")) else { continue }
                     let assetStart = Rational(fcpxml: asset.attr("start")) ?? .zero
                     let start = Rational(fcpxml: child.attr("start")) ?? assetStart
                     let offset = Rational(fcpxml: child.attr("offset")) ?? .zero
                     let childShift = shift + (start - offset)
-                    if asset.attr("hasAudio") != "0" {
+                    let local = offset - shift
+                    let bounds = TimeRange(max(coverage.start, local.seconds), min(coverage.end, (local + length).seconds))
+                    guard bounds.duration > 0 else { continue }
+                    let sourceID = child.attr("srcID") ?? (el.name == "spine" ? "storyline" : ref)
+                    if asset.attr("hasAudio") != "0", !muted(child), !mutedSources.contains(sourceID) {
                         candidates.append(Candidate(assetID: ref, shift: childShift,
-                                                    audioOnly: asset.attr("hasVideo") != "1"))
+                                                    audioOnly: asset.attr("hasVideo") != "1", coverage: bounds))
                     }
-                    walk(child, shift: childShift)   // a mic is often attached to the camera clip
+                    walk(child, shift: childShift, coverage: bounds)
                 default:
                     continue
                 }
             }
         }
-        walk(sync, shift: .zero)
+        walk(sync, shift: .zero, coverage: TimeRange(start.seconds, (start + duration).seconds))
 
         guard let best = candidates.first(where: { $0.audioOnly }) ?? candidates.first,
               let asset = assets[best.assetID] else { return nil }
         let assetStart = Rational(fcpxml: asset.attr("start")) ?? .zero
         // assetTime = file + assetStart = local + shift  →  local = file + assetStart - shift
-        return (best.assetID, assetStart - best.shift)
+        return (best.assetID, assetStart - best.shift, best.coverage)
     }
 
     /// Rewrites each project so only the `keep` ranges of each media file remain.
@@ -149,6 +177,17 @@ public final class FCPXMLProject {
             guard let spine = sequence.elements(forName: "spine").first else { continue }
             let original = spineItems(of: sequence)
             guard !original.isEmpty else { continue }
+
+            // Even a project whose edits are rejected must import as a new copy.
+            let name = (project.attr("name") ?? "Project") + projectSuffix
+            project.set("name", name)
+            project.removeAttribute(forName: "uid")
+            project.removeAttribute(forName: "id")
+            project.removeAttribute(forName: "modDate")
+            report.projectNames.append(name)
+            let originalSeconds = (Rational(fcpxml: sequence.attr("duration")) ?? .zero).seconds
+            report.originalSeconds += originalSeconds
+            let previousReport = report
             let firstOffset = Rational(fcpxml: original[0].attr("offset")) ?? .zero
 
             // Where each transition sits relative to the end of the item before it
@@ -172,6 +211,7 @@ public final class FCPXMLProject {
                 // Work out which plan applies and how file time maps to this item's timeline.
                 var pieces: [XMLElement]? = nil
                 switch item.name {
+                case _ where item.attr("enabled") == "0": break
                 case _ where (item.name == "asset-clip" || item.name == "sync-clip") && Self.isRetimed(item):
                     // A speed change means clip time no longer runs 1:1 with file time.
                     report.skippedClips.append(item.attr("name") ?? item.name ?? "clip")
@@ -188,7 +228,7 @@ public final class FCPXMLProject {
                         // is the same synced clip showing a different stretch of it.
                         pieces = split(item, plan: plan, fileToLocal: source.fileToLocal,
                                        defaultStart: .zero, stripAttachments: true,
-                                       keepAssetIDs: [source.assetID],
+                                       keepAssetIDs: [source.assetID], coverage: source.coverage,
                                        frame: frame, report: &report)
                     } else {
                         report.skippedClips.append(item.attr("name") ?? "synchronized clip")
@@ -221,8 +261,16 @@ public final class FCPXMLProject {
                 finalItems.append(entry.element)
             }
 
+            if report.clipsCut > previousReport.clipsCut && !finalItems.contains(where: {
+                $0.name != "transition" && $0.name != "gap" && $0.attr("enabled") != "0"
+            }) {
+                report = previousReport
+                report.newSeconds += originalSeconds
+                report.warnings.append("\(name): kept the original timeline because the cuts would remove all clips. Check the silence threshold.")
+                continue
+            }
+
             // Lay the items end to end again.
-            report.originalSeconds += (Rational(fcpxml: sequence.attr("duration")) ?? .zero).seconds
             spine.setChildren(nil)
             var cursor = firstOffset
             for el in finalItems {
@@ -239,14 +287,9 @@ public final class FCPXMLProject {
             let total = cursor - firstOffset
             sequence.set("duration", total.fcpxml)
             report.newSeconds += total.seconds
-
-            // Save as a new project next to the original instead of replacing it.
-            let name = (project.attr("name") ?? "Project") + projectSuffix
-            project.set("name", name)
-            project.removeAttribute(forName: "uid")
-            project.removeAttribute(forName: "id")
-            project.removeAttribute(forName: "modDate")
-            report.projectNames.append(name)
+            if originalSeconds > 0 && total.seconds <= originalSeconds * 0.2 {
+                report.warnings.append("\(name): at least 80% was removed. Review the edit before importing.")
+            }
         }
         return report
     }
@@ -272,7 +315,7 @@ public final class FCPXMLProject {
     ///     never stripped
     private func split(_ item: XMLElement, plan: CutPlan, fileToLocal: Rational,
                        defaultStart: Rational, stripAttachments: Bool,
-                       keepAssetIDs: Set<String> = [],
+                       keepAssetIDs: Set<String> = [], coverage: TimeRange? = nil,
                        frame: Rational, report: inout EditReport) -> [XMLElement] {
         guard let itemDuration = Rational(fcpxml: item.attr("duration")) else { return [item] }
         let itemStart = Rational(fcpxml: item.attr("start")) ?? defaultStart
@@ -282,12 +325,12 @@ public final class FCPXMLProject {
         // Keep ranges in the item's own time. Where the analysed recording doesn't
         // cover the item (e.g. the mic started late), nothing is known, so keep it.
         var keep = plan.keep.map { TimeRange($0.start + shift, $0.end + shift) }
-        if let fileDuration = plan.duration {
-            let coveredStart = shift, coveredEnd = shift + fileDuration
-            if itemStart.seconds < coveredStart { keep.append(TimeRange(itemStart.seconds, coveredStart)) }
-            if coveredEnd < itemEnd.seconds { keep.append(TimeRange(coveredEnd, itemEnd.seconds)) }
-            keep = CutPlanner.mergeRanges(keep)
-        }
+        let coveredStart = max(coverage?.start ?? itemStart.seconds, shift)
+        let coveredEnd = min(coverage?.end ?? itemEnd.seconds, plan.duration.map { shift + $0 } ?? itemEnd.seconds)
+        guard coveredEnd > coveredStart else { return [item] }
+        if itemStart.seconds < coveredStart { keep.append(TimeRange(itemStart.seconds, coveredStart)) }
+        if coveredEnd < itemEnd.seconds { keep.append(TimeRange(coveredEnd, itemEnd.seconds)) }
+        keep = CutPlanner.mergeRanges(keep)
 
         // A tidied copy of the item that each piece is cloned from.
         let template = item.copy() as! XMLElement
@@ -320,7 +363,7 @@ public final class FCPXMLProject {
         if unchanged { return [item] }
         // A recording may appear several times, each with different in/out points.
         for cut in plan.cuts {
-            let local = TimeRange(cut.range.start + shift, cut.range.end + shift)
+            let local = TimeRange(max(coveredStart, cut.range.start + shift), min(coveredEnd, cut.range.end + shift))
             guard clippedFrames(local) != nil else { continue }
             switch cut.reason {
             case .pause: report.pausesRemoved += 1

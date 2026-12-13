@@ -14,7 +14,13 @@ public enum SilenceDetector {
                               minDuration: Double = 0.3) -> [TimeRange] {
         let frameLength = max(1, Int(sampleRate * 0.02))   // 20 ms frames
         let frameSeconds = Double(frameLength) / sampleRate
-        let levels = frameLevelsDB(samples, frameLength: frameLength)
+        let levels = frameLevelsDB(samples[...], frameLength: frameLength)
+        return detect(levels: levels, frameSeconds: frameSeconds, total: Double(samples.count) / sampleRate,
+                      thresholdDB: thresholdDB, minDuration: minDuration)
+    }
+
+    static func detect(levels: [Double], frameSeconds: Double, total: Double,
+                       thresholdDB: Double?, minDuration: Double) -> [TimeRange] {
         guard !levels.isEmpty else { return [] }
 
         let threshold = thresholdDB ?? adaptiveThreshold(levels)
@@ -32,18 +38,17 @@ public enum SilenceDetector {
         if let s = runStart { appendRun(s, levels.count, frameSeconds, minDuration, &result) }
 
         // The last frame may be partial; clamp to the real length.
-        let total = Double(samples.count) / sampleRate
         if var last = result.last, last.end > total { last.end = total; result[result.count - 1] = last }
         return result
     }
 
     /// Loudness of each frame in dBFS (RMS).
-    static func frameLevelsDB(_ samples: [Float], frameLength: Int) -> [Double] {
+    static func frameLevelsDB(_ samples: ArraySlice<Float>, frameLength: Int) -> [Double] {
         var levels: [Double] = []
         levels.reserveCapacity(samples.count / frameLength + 1)
-        var i = 0
-        while i < samples.count {
-            let end = min(i + frameLength, samples.count)
+        var i = samples.startIndex
+        while i < samples.endIndex {
+            let end = min(i + frameLength, samples.endIndex)
             var sum: Double = 0
             for j in i..<end { let v = Double(samples[j]); sum += v * v }
             let rms = (sum / Double(end - i)).squareRoot()

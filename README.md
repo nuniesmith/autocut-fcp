@@ -54,7 +54,8 @@ Useful options:
 | `--filler "you know"` | Also cut a word or phrase. You can repeat this option. |
 | `--model large-v3-v20240930_626MB` | Use a more accurate but slower speech model |
 | `--threshold -40` | Set the silence level by hand if pauses aren't being detected |
-| `--verbose` | List every cut with its time and reason |
+| `--verbose` | List planned cuts in source time before timeline safeguards |
+| `-o edited.fcpxml` | Choose an output file. AutoCut refuses to overwrite the input XML. |
 
 ---
 
@@ -127,7 +128,8 @@ Click the blue project icon at the top of the sidebar. Do the following for **bo
 - ⚠️ Transitions next to a cut are removed.
 - ❌ Multicam clips and compound clips are left untouched for now. They're listed in the summary.
 - Clips with a speed change (retimed, or a frame rate conformed by changing speed) are left untouched too, because their timing no longer matches the recording.
-- Whisper sometimes misses a quiet "um". Pause detection doesn't depend on Whisper, so pauses are still cut either way.
+- If Whisper fails, AutoCut warns you and continues with pauses only for the rest of that recording. Short recognized words between fillers survive cleanup.
+- If cuts would leave no active clips, AutoCut keeps that project's timeline intact. It also warns you when an edit removes at least 80% of a project's duration.
 
 ## Troubleshooting
 
@@ -146,7 +148,7 @@ If something fails, copy the exact error message (from Xcode's error list, or th
 ## How it works
 
 1. **Read the project.** Final Cut sends the project as FCPXML. AutoCut finds each clip in the main storyline and the video file behind it.
-2. **Find pauses.** It measures loudness every 20 ms and works out the background-noise level automatically. Quiet stretches longer than the minimum pause are marked to cut, minus the padding.
+2. **Find pauses.** AutoCut reads only the portions of each recording used in the timeline, one minute at a time. It measures loudness every 20 ms and works out the background-noise level automatically. Quiet stretches longer than the minimum pause are marked to cut, minus the padding.
 3. **Find fillers.** Whisper transcribes the audio with a time for every word. It's given a prompt full of "um"s so it writes them down instead of tidying them away. Any filler word becomes a cut that stops exactly at the neighbouring words.
 4. **Rebuild the timeline.** Each clip is split into the pieces worth keeping. Every edit is snapped to a frame boundary, the pieces are laid end to end, and the result is saved as a new project.
 

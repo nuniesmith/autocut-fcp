@@ -22,7 +22,7 @@ import AVFoundation
 public enum AudioLoader {
     public static let sampleRate: Double = 16_000
 
-    public static func loadMono(url: URL) async throws -> [Float] {
+    public static func loadMono(url: URL, range: TimeRange) async throws -> [Float] {
         let name = url.lastPathComponent
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
@@ -31,6 +31,8 @@ public enum AudioLoader {
         let reader: AVAssetReader
         do { reader = try AVAssetReader(asset: asset) }
         catch { throw AudioLoaderError.cannotRead(name, error.localizedDescription) }
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: range.start, preferredTimescale: 16_000),
+                                       end: CMTime(seconds: range.end, preferredTimescale: 16_000))
 
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -50,6 +52,7 @@ public enum AudioLoader {
         }
 
         var samples: [Float] = []
+        samples.reserveCapacity(Int((range.duration * sampleRate).rounded()))
         while let buffer = output.copyNextSampleBuffer() {
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             let length = CMBlockBufferGetDataLength(block)
@@ -58,7 +61,8 @@ public enum AudioLoader {
             let status = chunk.withUnsafeMutableBytes { raw -> OSStatus in
                 CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
             }
-            if status == noErr { samples.append(contentsOf: chunk) }
+            guard status == noErr else { throw AudioLoaderError.cannotRead(name, "couldn't copy audio samples") }
+            samples.append(contentsOf: chunk)
         }
         if reader.status == .failed {
             throw AudioLoaderError.cannotRead(name, reader.error?.localizedDescription ?? "unknown error")

@@ -68,6 +68,13 @@ do { data = try Data(contentsOf: xmlFile) } catch { fail("Can't read \(xmlFile.p
 let outURL = output ?? input.deletingLastPathComponent()
     .appendingPathComponent(input.deletingPathExtension().lastPathComponent + " (AutoCut).fcpxml")
 
+// Compare file identities so symlinks, hard links and case aliases are covered.
+var source = stat(), destination = stat()
+if stat(xmlFile.path, &source) == 0, stat(outURL.path, &destination) == 0,
+   source.st_dev == destination.st_dev, source.st_ino == destination.st_ino {
+    fail("Choose a different output file. AutoCut won't overwrite the input XML.")
+}
+
 #if canImport(WhisperKit)
 let pipeline = settings.cutFillers ? AutoCutPipeline.withWhisper(settings: settings) : AutoCutPipeline(settings: settings)
 #else
@@ -77,12 +84,12 @@ if settings.cutFillers { print("Note: speech model not available on this platfor
 
 do {
     let result = try await pipeline.run(fcpxml: data) { print($0) }
-    try result.fcpxml.write(to: outURL)
+    try result.fcpxml.write(to: outURL, options: .atomic)
     print("")
     print(result.summary)
     if verbose {
         for (asset, plan) in result.plans.sorted(by: { $0.key < $1.key }) {
-            print("\nCuts in \(asset):")
+            print("\nPlanned cuts in \(asset) (before timeline safeguards):")
             for c in plan.cuts { print("  \(c.range)  \(c.reason.rawValue)") }
         }
     }

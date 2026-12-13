@@ -1,7 +1,7 @@
 import Foundation
 
 /// A time span in seconds from the start of a media file.
-public struct TimeRange: Equatable, Sendable, CustomStringConvertible {
+public struct TimeRange: Hashable, Sendable, CustomStringConvertible {
     public var start: Double
     public var end: Double
     public init(_ start: Double, _ end: Double) { self.start = start; self.end = end }
@@ -72,15 +72,26 @@ public enum CutPlanner {
             }
         }
 
-        // 3. Merge overlapping cuts, then drop tiny leftovers between cuts.
+        // Keep short speech even when it falls between two fillers. The word
+        // timings and keep ranges are chronological, so each is visited once.
         let merged = merge(cuts)
         var keep = complement(of: merged.map(\.range), within: duration)
+        var word = 0
         if !merged.isEmpty {
-            keep.removeAll { $0.duration < settings.minKeep }
+            keep.removeAll { range in
+                guard range.duration < settings.minKeep else { return false }
+                while word < words.count && words[word].end <= range.start { word += 1 }
+                return word == words.count || words[word].start >= range.end
+            }
         }
+        // Each resulting gap contains one or more whole merged cuts.
+        var index = 0
         let finalCuts = complement(of: keep, within: duration).map { gap in
-            // A cut that contains a filler word is reported as a filler cut.
-            let reason: CutReason = merged.contains { $0.reason == .filler && overlaps($0.range, gap) } ? .filler : .pause
+            var reason = CutReason.pause
+            while index < merged.count && merged[index].range.start < gap.end {
+                if merged[index].reason == .filler { reason = .filler }
+                index += 1
+            }
             return PlannedCut(range: gap, reason: reason)
         }
         return CutPlan(keep: keep, cuts: finalCuts, duration: duration)
@@ -149,16 +160,15 @@ public enum CutPlanner {
         return out
     }
 
+    /// Invert sorted, non-overlapping ranges.
     static func complement(of ranges: [TimeRange], within duration: Double) -> [TimeRange] {
         var out: [TimeRange] = []
         var cursor = 0.0
-        for r in ranges.sorted(by: { $0.start < $1.start }) {
+        for r in ranges {
             if r.start > cursor { out.append(TimeRange(cursor, min(r.start, duration))) }
             cursor = max(cursor, r.end)
         }
         if cursor < duration { out.append(TimeRange(cursor, duration)) }
         return out.filter { $0.duration > 0 }
     }
-
-    static func overlaps(_ a: TimeRange, _ b: TimeRange) -> Bool { a.start < b.end && b.start < a.end }
 }
