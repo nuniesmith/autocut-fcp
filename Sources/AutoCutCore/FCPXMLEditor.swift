@@ -18,6 +18,8 @@ public struct EditReport: Sendable {
     public var projectNames: [String] = []
     public var clipsCut = 0
     public var piecesCreated = 0
+    public var pausesRemoved = 0
+    public var fillersRemoved = 0
     public var originalSeconds = 0.0
     public var newSeconds = 0.0
     /// Spine items we don't know how to cut yet (multicam, compound and retimed clips).
@@ -296,16 +298,17 @@ public final class FCPXMLProject {
             : item.name == "sync-clip" ? stripSyncClipAttachments(template, keep: keepAssetIDs)
             : stripTimedChildren(template)
 
+        func clippedFrames(_ range: TimeRange) -> (Rational, Rational)? {
+            let a = max(range.start, itemStart.seconds), b = min(range.end, itemEnd.seconds)
+            guard b > a else { return nil }
+            let start = Rational.snapped(seconds: a, origin: itemStart, frame: frame)
+            let end = min(itemEnd, Rational.snapped(seconds: b, origin: itemStart, frame: frame))
+            return start < end ? (start, end) : nil
+        }
+
         var pieces: [XMLElement] = []
         for range in keep {
-            let a = max(range.start, itemStart.seconds), b = min(range.end, itemEnd.seconds)
-            guard b > a else { continue }
-            var start = Rational.snapped(seconds: a, origin: itemStart, frame: frame)
-            var end = Rational.snapped(seconds: b, origin: itemStart, frame: frame)
-            if start < itemStart { start = itemStart }
-            if itemEnd < end { end = itemEnd }
-            guard start < end else { continue }
-
+            guard let (start, end) = clippedFrames(range) else { continue }
             let piece = template.copy() as! XMLElement
             piece.set("start", start.fcpxml)
             piece.set("duration", (end - start).fcpxml)
@@ -315,6 +318,15 @@ public final class FCPXMLProject {
         let unchanged = pieces.count == 1 && pieces[0].attr("start") == itemStart.fcpxml
             && pieces[0].attr("duration") == itemDuration.fcpxml
         if unchanged { return [item] }
+        // A recording may appear several times, each with different in/out points.
+        for cut in plan.cuts {
+            let local = TimeRange(cut.range.start + shift, cut.range.end + shift)
+            guard clippedFrames(local) != nil else { continue }
+            switch cut.reason {
+            case .pause: report.pausesRemoved += 1
+            case .filler: report.fillersRemoved += 1
+            }
+        }
         report.droppedAttachments += dropped
         return pieces
     }

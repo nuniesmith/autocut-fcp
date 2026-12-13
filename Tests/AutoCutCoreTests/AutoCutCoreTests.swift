@@ -66,6 +66,12 @@ final class CutPlannerTests: XCTestCase {
         XCTAssertEqual(plan.cuts[0].range.end, 0.8, accuracy: 1e-9)
     }
 
+    func testShortRecordingWithoutCutsIsKept() {
+        let plan = CutPlanner.plan(duration: 0.2, silences: [], words: [], settings: AutoCutSettings())
+        XCTAssertEqual(plan.keep, [TimeRange(0, 0.2)])
+        XCTAssertTrue(plan.cuts.isEmpty)
+    }
+
     func testTinyKeepPiecesDropped() {
         var s = AutoCutSettings(); s.minPause = 0.5; s.padding = 0; s.minKeep = 0.25
         // A 0.1 s blip between two pauses should disappear into one cut.
@@ -364,6 +370,27 @@ final class FCPXMLTests: XCTestCase {
     func testRejectsNonProject() {
         XCTAssertThrowsError(try FCPXMLProject(data: Data("<fcpxml version=\"1.11\"><resources/></fcpxml>".utf8)))
         XCTAssertThrowsError(try FCPXMLProject(data: Data("hello".utf8)))
+    }
+
+    func testSummaryCountsOnlyPausesInEachTimelineUse() async throws {
+        let pipeline = AutoCutPipeline()
+        pipeline.audioLoader = { _ in
+            [Float](repeating: 0.3, count: 32_000) + [Float](repeating: 0, count: 16_000)
+        }
+        for copies in 0...2 {
+            let clips = String(repeating: #"<asset-clip ref="a" start="11s" duration="2s"/>"#, count: copies)
+            let xml = """
+            <fcpxml><resources><format id="f" frameDuration="1/25s"/>
+            <asset id="a" start="10s" duration="3s" src="file:///speech.wav"/></resources>
+            <project><sequence format="f"><spine>
+              <asset-clip ref="a" start="10s" duration="1s"/>
+              \(clips)
+            </spine></sequence></project></fcpxml>
+            """
+            let result = try await pipeline.run(fcpxml: Data(xml.utf8))
+            XCTAssertEqual(result.report.clipsCut, copies)
+            XCTAssertTrue(result.summary.hasPrefix("Removed \(copies) pause"), result.summary)
+        }
     }
 
     func testPipelineWithFakeAudioAndTranscript() async throws {

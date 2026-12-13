@@ -12,8 +12,8 @@ public struct AutoCutResult {
 
     /// A short, human-readable summary.
     public var summary: String {
-        let fillers = plans.values.reduce(0) { $0 + $1.fillerCount }
-        let pauses = plans.values.reduce(0) { $0 + $1.pauseCount }
+        let fillers = report.fillersRemoved
+        let pauses = report.pausesRemoved
         var lines = [
             "Removed \(pauses) pause\(pauses == 1 ? "" : "s") and \(fillers) filler word\(fillers == 1 ? "" : "s").",
             String(format: "Length: %@ → %@", Self.clock(report.originalSeconds), Self.clock(report.newSeconds)),

@@ -75,7 +75,9 @@ public enum CutPlanner {
         // 3. Merge overlapping cuts, then drop tiny leftovers between cuts.
         let merged = merge(cuts)
         var keep = complement(of: merged.map(\.range), within: duration)
-        keep.removeAll { $0.duration < settings.minKeep }
+        if !merged.isEmpty {
+            keep.removeAll { $0.duration < settings.minKeep }
+        }
         let finalCuts = complement(of: keep, within: duration).map { gap in
             // A cut that contains a filler word is reported as a filler cut.
             let reason: CutReason = merged.contains { $0.reason == .filler && overlaps($0.range, gap) } ? .filler : .pause

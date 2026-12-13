@@ -40,6 +40,7 @@ final class AutoCutModel: ObservableObject {
     }
 
     @Published var phase: Phase = .idle
+    @Published var exportError: String?
     @Published var settings: AutoCutSettings {
         didSet { saveSettings() }
     }
@@ -71,9 +72,11 @@ final class AutoCutModel: ObservableObject {
     }
 
     var isWorking: Bool { if case .working = phase { return true } else { return false } }
+    var hasResult: Bool { if case .done = phase { return true } else { return false } }
 
     func process(fcpxml data: Data) {
         guard !isWorking else { return }
+        exportError = nil
         phase = .working("Starting…")
 
         // Rebuild the pipeline only if the model changed.
@@ -106,33 +109,36 @@ final class AutoCutModel: ObservableObject {
 
     /// Imports the new project into Final Cut Pro.
     func openInFinalCut(_ url: URL) {
+        exportError = nil
+        let run = runID
         let ws = NSWorkspace.shared
         let app = ws.urlForApplication(withBundleIdentifier: "com.apple.FinalCut")
             ?? ws.urlForApplication(withBundleIdentifier: "com.apple.FinalCutTrial")
         guard let app else {
-            phase = .failed("Couldn't find Final Cut Pro. Use \"Save XML…\" and import it with File > Import > XML.")
+            exportError = "Couldn't find Final Cut Pro. Use \"Save XML…\" and import it with File > Import > XML."
             return
         }
         ws.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             if let error {
                 Task { @MainActor in
-                    self.phase = .failed("Final Cut didn't accept the file: \(error.localizedDescription). Try \"Save XML…\" instead.")
+                    guard self.runID == run, self.hasResult else { return }
+                    self.exportError = "Final Cut didn't accept the file: \(error.localizedDescription). Try \"Save XML…\" instead."
                 }
             }
         }
     }
 
     /// Fallback: save the .fcpxml somewhere and import it by hand.
-    func saveAs(_ url: URL) {
+    func saveAs(_ result: AutoCutResult, suggestedName: String) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = url.lastPathComponent
+        panel.nameFieldStringValue = suggestedName
         panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
         guard panel.runModal() == .OK, let dest = panel.url else { return }
         do {
-            if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-            try FileManager.default.copyItem(at: url, to: dest)
+            try result.fcpxml.write(to: dest, options: .atomic)
+            exportError = nil
         } catch {
-            phase = .failed("Couldn't save: \(error.localizedDescription)")
+            exportError = "Couldn't save: \(error.localizedDescription)"
         }
     }
 
@@ -172,7 +178,7 @@ struct AutoCutPanel: View {
             Text("Removes pauses and \"um\"/\"uh\" from a project. Your original project isn't changed.")
                 .font(.callout).foregroundStyle(.secondary)
 
-            dropArea
+            if !model.hasResult { dropArea }
 
             GroupBox("Settings") {
                 VStack(alignment: .leading, spacing: 10) {
@@ -229,13 +235,23 @@ struct AutoCutPanel: View {
             }
         case .done(let result, let url):
             VStack(alignment: .leading, spacing: 10) {
-                Text(result.summary).font(.callout).textSelection(.enabled)
                 HStack {
                     Button("Open in Final Cut Pro") { model.openInFinalCut(url) }
                         .keyboardShortcut(.defaultAction)
-                    Button("Save XML…") { model.saveAs(url) }
+                    Button("Save XML…") { model.saveAs(result, suggestedName: url.lastPathComponent) }
                     Spacer()
                     Button("Done") { model.reset() }
+                }
+                .controlSize(.small)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let message = model.exportError {
+                            Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        }
+                        Text(result.summary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.callout).textSelection(.enabled)
                 }
             }
         case .failed(let message):
