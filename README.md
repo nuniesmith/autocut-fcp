@@ -185,7 +185,9 @@ Sample inputs and outputs passed FCPXML 1.11 and 1.14 DTD validation. Before rel
 
 ## Automatic build checks (GitHub Actions)
 
-Release builds require `APPLE_SIGNING_P12_B64`, `APPLE_SIGNING_P12_PASSWORD`, `APPLE_TEAM_ID`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_B64` as Actions secrets. The Mac runner imports the Developer ID Application identity into a temporary keychain, signs Sparkle and AutoCut with Hardened Runtime, signs the DMG and submits it to Apple. Only after ticket stapling and Gatekeeper checks does Sparkle sign the final download. A failed submission leaves the previous release available.
+Release builds require `APPLE_SIGNING_P12_B64`, `APPLE_SIGNING_P12_PASSWORD`, `APPLE_TEAM_ID`, `ASC_KEY_ID` and `ASC_PRIVATE_KEY_B64` as Actions secrets. For a team API key, set `ASC_ISSUER_ID` to the UUID from App Store Connect → Users and Access → Integrations → Team Keys. For an individual API key, remove `ASC_ISSUER_ID` entirely.
+
+The Mac runner imports the Developer ID Application identity into a temporary keychain, signs Sparkle and AutoCut with Hardened Runtime, signs the DMG and submits it to Apple. Only after ticket stapling and Gatekeeper checks does Sparkle sign the final download. A failed submission leaves the previous release available.
 
 For maintainers: before the first release, generate a signing seed once on a trusted Mac with `openssl rand -base64 32 | tr -d '\n' | pbcopy`. Save it in a password manager, then paste it into a [GitHub Actions repository secret](https://github.com/nuniesmith/autocut-fcp/settings/secrets/actions/new) named `SPARKLE_PRIVATE_KEY`. Clear the clipboard with `pbcopy < /dev/null`. Never commit this seed. Start a new [Build run](https://github.com/nuniesmith/autocut-fcp/actions/workflows/build.yml) on `main`. Until setup, tests run but publishing pauses and the existing DMG stays available. The first release pins the public key in `dist/sparkle.pub`. Restore the same secret from backup if necessary; changing keys would strand installed copies.
 

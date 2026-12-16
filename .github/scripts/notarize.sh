@@ -1,8 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 : "${APPLE_SIGNING_P12_B64:?}" "${APPLE_SIGNING_P12_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-: "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY_B64:?}"
+: "${ASC_KEY_ID:?}" "${ASC_PRIVATE_KEY_B64:?}"
+# Team keys require an issuer UUID. Individual keys must omit --issuer.
+issuer=$(printf '%s' "${ASC_ISSUER_ID:-}" | tr -d '[:space:]')
+if [[ -n $issuer && ! $issuer =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+    echo '::error::Set ASC_ISSUER_ID to the App Store Connect Team Keys issuer UUID, or remove it for an individual API key.'
+    exit 1
+fi
 work=$(mktemp -d)
+auth=(--key "$work/key.p8" --key-id "$ASC_KEY_ID")
+if [[ -n $issuer ]]; then auth+=(--issuer "$issuer"); fi
 chain="$work/autocut.keychain-db"
 original=()
 while IFS= read -r path; do original+=("$path"); done < <(security list-keychains -d user | sed 's/^ *"//;s/"$//')
@@ -28,7 +36,6 @@ identity=$(security find-identity -v -p codesigning "$chain" | awk -v team="($AP
 DEVELOPER_ID="$identity" ./install.command --dmg
 dmg=dist/AutoCut-Apple-Silicon.dmg
 codesign --timestamp --sign "$identity" "$dmg"
-auth=(--key "$work/key.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
 xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 25m --output-format json | tee "$work/result.json"
 if ! jq -e '.status == "Accepted"' "$work/result.json" >/dev/null; then
     xcrun notarytool log "$(jq -r .id "$work/result.json")" "${auth[@]}"
