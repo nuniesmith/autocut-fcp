@@ -6,7 +6,9 @@ Your original project is never changed. AutoCut makes a new project called **"<n
 
 ## Quick start: standalone Mac app
 
-With Xcode installed, clone this repository and double-click `install.command` in Finder. It builds and opens `~/Applications/AutoCut.app`. This is a locally signed build for your Mac. To update, quit the app and move the old copy aside first. No Workflow Extensions SDK is needed for the standalone app.
+[Download the latest Apple Silicon DMG](https://github.com/nuniesmith/autocut-fcp/raw/refs/heads/main/dist/AutoCut-Apple-Silicon.dmg). Open it and drag AutoCut into Applications. This test build is ad hoc signed and not notarized, so macOS may block it. It needs neither Xcode nor the Workflow Extensions SDK.
+
+To build from source instead, install Xcode, clone this repository and double-click `install.command` in Finder. It builds and opens `~/Applications/AutoCut.app`. To update, quit the app and move the old copy aside first.
 
 1. In Final Cut, select a project and choose **File > Export XML**. Drop the exported file onto AutoCut.
 2. Watch progress by source interval. Cancel discards the job; an active model load may take time to stop.
@@ -21,7 +23,7 @@ For automation use Part A below. For a panel embedded in Final Cut, use Part B. 
 
 - A Mac with Apple Silicon (M1 or newer) running macOS 14 Sonoma or later
 - Final Cut Pro
-- Xcode, free from the Mac App Store. Open it once after installing so it can finish setting up.
+- Only for building from source: Xcode from the Mac App Store. Open it once to finish setup.
 - About 1 GB of free space for the speech model
 
 ---
@@ -174,6 +176,8 @@ Run `AUTOCUT_TEST_MODEL=small.en swift test --filter WhisperIntegrationTests` on
 Sample inputs and outputs passed FCPXML 1.11 and 1.14 DTD validation. Before release, import real exports in Final Cut, check camera/mic sync and connected items across cuts, and test the embedded panel with Apple's SDK. DTD validation cannot establish playback or host compatibility. Public distribution also requires Developer ID signing and notarization.
 
 ## Automatic build checks (GitHub Actions)
+
+On pushes to `main` or manual **Build** runs on `main`, the Mac job runs `./install.command --dmg` and uploads the verified disk image. After both test jobs pass, GitHub Actions commits `dist/AutoCut-Apple-Silicon.dmg` only if the tested commit is still current. Pull requests cannot publish. DMG-only pushes do not trigger another build. The download URL stays the same, but each new binary adds to Git history.
 
 `.github/workflows/build.yml` runs on every push. A GitHub-hosted Mac (macOS 15, newest Xcode) builds the engine, the Terminal tool and the Final Cut panel (`AutoCutPanelCheck`), then runs the tests. A Linux job runs the tests of the core logic. If the Mac job is green, the code compiles. The only part it can't build is the extension wrapper from Apple's template, because that needs the Workflow Extensions SDK.
 

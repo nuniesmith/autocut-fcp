@@ -2,8 +2,13 @@ name: Build
 
 on:
   push:
+    paths-ignore:
+      - dist/AutoCut-Apple-Silicon.dmg
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   macos:
@@ -36,6 +41,17 @@ jobs:
       - name: Run tests
         run: swift test --skip-build
 
+      - name: Build and verify the Apple Silicon disk image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: ./install.command --dmg
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: AutoCut-Apple-Silicon
+          path: dist/AutoCut-Apple-Silicon.dmg
+          if-no-files-found: error
+
   linux:
     name: Linux tests (core logic only)
     runs-on: ubuntu-24.04
@@ -45,3 +61,29 @@ jobs:
         with:
           swift-version: "6.0"
       - run: swift test
+
+  publish:
+    name: Commit tested DMG to main
+    needs: [macos, linux]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AutoCut-Apple-Silicon
+          path: dist
+      - name: Publish only if main still points to the tested commit
+        run: |
+          if [[ $(git ls-remote origin refs/heads/main | cut -f1) != "$GITHUB_SHA" ]]; then
+            echo "Main has moved. Skipping this older build."
+            exit 0
+          fi
+          git add -- dist/AutoCut-Apple-Silicon.dmg
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update AutoCut DMG for ${GITHUB_SHA:0:7}"
+          git push origin HEAD:main

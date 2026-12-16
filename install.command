@@ -2,17 +2,22 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-dest="$HOME/Applications/AutoCut.app"
-if [[ -e "$dest" || -L "$dest" ]]; then
+case "${1:-}" in
+    --dmg) dest="dist/AutoCut-Apple-Silicon.dmg" ;;
+    '') dest="$HOME/Applications/AutoCut.app" ;;
+    *) echo "Usage: $0 [--dmg]" >&2; exit 1 ;;
+esac
+if [[ ${1:-} != --dmg && ( -e "$dest" || -L "$dest" ) ]]; then
     echo "Move $dest aside before installing. No files were replaced." >&2
     exit 1
 fi
 
 swift build -c release --disable-automatic-resolution --product AutoCutDesktop
-mkdir -p "$HOME/Applications"
-stage=$(mktemp -d "$HOME/Applications/.autocut.XXXXXXXX")
+parent=$(dirname "$dest")
+mkdir -p "$parent"
+stage=$(mktemp -d "$parent/.autocut.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-app="$stage/AutoCut.app"
+app="$stage/image/AutoCut.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$(swift build -c release --show-bin-path)/AutoCutDesktop" "$app/Contents/MacOS/AutoCut"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -28,5 +33,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --sign - "$app"
 codesign --verify --strict "$app"
-mv "$app" "$dest"
-open "$dest"
+if [[ ${1:-} == --dmg ]]; then
+    lipo "$app/Contents/MacOS/AutoCut" -verify_arch arm64
+    ln -s /Applications "$stage/image/Applications"
+    cp LICENSE "$stage/image/LICENSE.txt"
+    hdiutil create -volname AutoCut -srcfolder "$stage/image" -fs HFS+ -format UDZO "$stage/AutoCut.dmg"
+    hdiutil verify "$stage/AutoCut.dmg"
+    mv "$stage/AutoCut.dmg" "$dest"
+else
+    mv "$app" "$dest"
+    open "$dest"
+fi
