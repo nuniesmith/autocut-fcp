@@ -1,0 +1,22 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>AutoCut</title>
+        <sparkle:bundleIdentifier>com.nuniesmith.autocut.desktop</sparkle:bundleIdentifier>
+        <item>
+            <title>1.0.14</title>
+            <pubDate>Wed, 16 Dec 2026 22:36:33 +0000</pubDate>
+            <sparkle:version>14</sparkle:version>
+            <sparkle:shortVersionString>1.0.14</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<p>Add signed Sparkle updates to AutoCut and publish versioned Mac releases</p>
+]]></description>
+            <enclosure url="https://github.com/nuniesmith/autocut-fcp/releases/download/v1.0.14/AutoCut-Apple-Silicon.dmg" length="2336957" type="application/octet-stream" sparkle:edSignature="9mk4lgv4F7bhlzBEQ0OpLk7OLNgw+vAUKIGijKxeZIpjTyVfv0bQIiZKtwkGGHySKItk3o6ps1yGQCneAHB+CQ=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: sbnEniqQEpQH1Le86lUTnfx7W5mEFPnx+nPnvnPgWAsOOjohmJ21SVkcpRlNBud1hAULeQxbXSxCGuchnHREAw==
+length: 1359
+-->
