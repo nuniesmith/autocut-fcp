@@ -1,5 +1,7 @@
 # AutoCut for Final Cut Pro
 
+[![Download DMG for Apple Silicon](https://img.shields.io/badge/Download_DMG-Apple_Silicon-007AFF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/nuniesmith/autocut-fcp/raw/refs/heads/main/dist/AutoCut-Apple-Silicon.dmg)
+
 AutoCut removes long pauses and filler words ("um", "uh", "er", "hmm") from a Final Cut Pro project. It runs entirely on the Mac: speech recognition uses Whisper through WhisperKit, which runs on the Apple Silicon Neural Engine. Nothing is uploaded.
 
 Your original project is never changed. AutoCut makes a new project called **"<name> (AutoCut)"** next to it. Each cut is an ordinary edit in that project, so you can drag any edit point back out if a cut is too tight.
@@ -16,6 +18,12 @@ To build from source instead, install Xcode, clone this repository and double-cl
 4. Choose **Save XML…** or **Open in Final Cut Pro**. Test in a scratch library before using the result for delivery.
 
 For automation use Part A below. For a panel embedded in Final Cut, use Part B. The standalone app does not register an extension.
+
+### Updating the standalone app
+
+For an older copy without **AutoCut > Check for Updates…**, install the first [Sparkle-enabled release](https://github.com/nuniesmith/autocut-fcp/releases) manually. Quit AutoCut and replace it in Applications. Eject the DMG and run the installed copy. The app checks GitHub at startup and daily while open. Choose **Install Update**, then **Install and Relaunch**. Finish reviewing cuts and click **Done** before updating. The update replaces the app bundle only, leaving settings and downloaded models in place.
+
+Sparkle verifies the feed and disk image with an Ed25519 public key. This is separate from Apple notarization. No GitHub account is required to receive updates. The embedded extension and CLI do not update themselves.
 
 ---
 
@@ -177,7 +185,9 @@ Sample inputs and outputs passed FCPXML 1.11 and 1.14 DTD validation. Before rel
 
 ## Automatic build checks (GitHub Actions)
 
-On pushes to `main` or manual **Build** runs on `main`, the Mac job runs `./install.command --dmg` and uploads the verified disk image. After both test jobs pass, GitHub Actions commits `dist/AutoCut-Apple-Silicon.dmg` only if the tested commit is still current. Pull requests cannot publish. DMG-only pushes do not trigger another build. The download URL stays the same, but each new binary adds to Git history.
+For maintainers: before the first release, generate a signing seed once on a trusted Mac with `openssl rand -base64 32 | tr -d '\n' | pbcopy`. Save it in a password manager, then paste it into a [GitHub Actions repository secret](https://github.com/nuniesmith/autocut-fcp/settings/secrets/actions/new) named `SPARKLE_PRIVATE_KEY`. Clear the clipboard with `pbcopy < /dev/null`. Never commit this seed. Start a new [Build run](https://github.com/nuniesmith/autocut-fcp/actions/workflows/build.yml) on `main`. Until setup, tests run but publishing pauses and the existing DMG stays available. The first release pins the public key in `dist/sparkle.pub`. Restore the same secret from backup if necessary; changing keys would strand installed copies.
+
+On pushes to `main` or manual **Build** runs on `main`, the Mac job builds the DMG and signs and verifies both it and the feed. After both test jobs pass, the publish job checks that the tested commit is current, creates a GitHub Release numbered `1.0.<workflow run number>` with the commit subject as release notes, then commits the latest DMG, public key and `dist/appcast.xml`. Each feed points to a versioned release asset. Pull requests cannot publish. Generated-file-only pushes do not trigger another build. The download URL stays the same, but each new binary adds to Git history.
 
 `.github/workflows/build.yml` runs on every push. A GitHub-hosted Mac (macOS 15, newest Xcode) builds the engine, the Terminal tool and the Final Cut panel (`AutoCutPanelCheck`), then runs the tests. A Linux job runs the tests of the core logic. If the Mac job is green, the code compiles. The only part it can't build is the extension wrapper from Apple's template, because that needs the Workflow Extensions SDK.
 

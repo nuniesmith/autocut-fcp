@@ -32,7 +32,7 @@ final class AutoCutViewController: NSViewController {
 // MARK: - State
 
 @MainActor
-final class AutoCutModel: ObservableObject {
+public final class AutoCutModel: ObservableObject {
     enum Phase {
         case idle
         case working(String)
@@ -70,7 +70,7 @@ final class AutoCutModel: ObservableObject {
 
     private static let settingsKey = "AutoCutSettings"
 
-    init() {
+    public init() {
         var loaded = AutoCutSettings()
         if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
            let s = try? JSONDecoder().decode(AutoCutSettings.self, from: data) {
@@ -82,6 +82,7 @@ final class AutoCutModel: ObservableObject {
 
     var isWorking: Bool { if case .working = phase { return true } else { return false } }
     var hasResult: Bool { if case .done = phase { return true } else { return false } }
+    public var canRestart: Bool { !isWorking && !hasResult }
 
     func process(fcpxml data: Data) {
         guard !isWorking else { return }
@@ -226,8 +227,10 @@ final class AutoCutModel: ObservableObject {
 // MARK: - UI
 
 public struct AutoCutPanel: View {
-    public init() {}
-    @StateObject private var model = AutoCutModel()
+    public init(model: AutoCutModel? = nil) {
+        _model = StateObject(wrappedValue: model ?? AutoCutModel())
+    }
+    @StateObject private var model: AutoCutModel
     @State private var isTargeted = false
 
     static let models: [(id: String, label: String)] = [

@@ -18,8 +18,11 @@ mkdir -p "$parent"
 stage=$(mktemp -d "$parent/.autocut.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/image/AutoCut.app"
-mkdir -p "$app/Contents/MacOS"
-cp "$(swift build -c release --show-bin-path)/AutoCutDesktop" "$app/Contents/MacOS/AutoCut"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+bin=$(swift build -c release --show-bin-path)
+cp "$bin/AutoCutDesktop" "$app/Contents/MacOS/AutoCut"
+ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cp .build/artifacts/sparkle/Sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE.txt"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -31,8 +34,22 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
 </dict></plist>
 PLIST
+plist="$app/Contents/Info.plist"
+build=${AUTOCUT_BUILD:-1}
+plutil -replace CFBundleVersion -string "$build" "$plist"
+plutil -insert CFBundleShortVersionString -string "1.0.$build" "$plist"
+if [[ -s dist/sparkle.pub ]]; then
+    plutil -insert SUPublicEDKey -string "$(cat dist/sparkle.pub)" "$plist"
+    plutil -insert SUFeedURL -string 'https://raw.githubusercontent.com/nuniesmith/autocut-fcp/main/dist/appcast.xml' "$plist"
+    plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
+    plutil -insert SUScheduledCheckInterval -integer 86400 "$plist"
+    plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
+    plutil -insert SURequireSignedFeed -bool YES "$plist"
+    plutil -insert SURequireFeedBundleIdentifier -bool YES "$plist"
+fi
 codesign --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 if [[ ${1:-} == --dmg ]]; then
     lipo "$app/Contents/MacOS/AutoCut" -verify_arch arm64
     ln -s /Applications "$stage/image/Applications"

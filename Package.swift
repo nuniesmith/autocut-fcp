@@ -14,6 +14,7 @@ import PackageDescription
 
 #if os(macOS)
 let packageDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.0"),
     .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", exact: "1.1.1"),
 ]
 let coreDependencies: [Target.Dependency] = [
@@ -25,7 +26,9 @@ let macOnlyTargets: [Target] = [
     .target(name: "AutoCutPanelCheck", dependencies: ["AutoCutCore"],
             path: "Extension", exclude: ["AutoCutExtension.entitlements"],
             sources: ["AutoCutPanel.swift"]),
-    .executableTarget(name: "AutoCutDesktop", dependencies: ["AutoCutPanelCheck"]),
+    .executableTarget(name: "AutoCutDesktop", dependencies: [
+        "AutoCutPanelCheck", .product(name: "Sparkle", package: "Sparkle"),
+    ], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
 ]
 #else
 let packageDependencies: [Package.Dependency] = []

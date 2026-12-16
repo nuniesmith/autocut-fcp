@@ -4,15 +4,22 @@ on:
   push:
     paths-ignore:
       - dist/AutoCut-Apple-Silicon.dmg
+      - dist/appcast.xml
+      - dist/sparkle.pub
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  AUTOCUT_BUILD: ${{ github.run_number }}
+
 jobs:
   macos:
     name: macOS build and tests
+    outputs:
+      signed: ${{ steps.key.outputs.ready }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -41,15 +48,38 @@ jobs:
       - name: Run tests
         run: swift test --skip-build
 
-      - name: Build and verify the Apple Silicon disk image
+      - name: Check the update signing key
+        id: key
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
+            echo '::warning::Publishing paused. Configure SPARKLE_PRIVATE_KEY and run Build on main.'
+            if [[ -e dist/sparkle.pub ]]; then exit 1; fi
+            exit 0
+          fi
+          swift .github/scripts/update-key.swift
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      - name: Build and verify the Apple Silicon disk image
+        if: steps.key.outputs.ready == 'true'
         run: ./install.command --dmg
 
+      - name: Sign and verify the update and feed
+        if: steps.key.outputs.ready == 'true'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash .github/scripts/sign-update.sh
+
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: steps.key.outputs.ready == 'true'
         with:
           name: AutoCut-Apple-Silicon
-          path: dist/AutoCut-Apple-Silicon.dmg
+          path: |
+            dist/AutoCut-Apple-Silicon.dmg
+            dist/appcast.xml
+            dist/sparkle.pub
           if-no-files-found: error
 
   linux:
@@ -63,9 +93,9 @@ jobs:
       - run: swift test
 
   publish:
-    name: Commit tested DMG to main
+    name: Publish signed update and commit the feed and DMG
     needs: [macos, linux]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.macos.outputs.signed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -76,14 +106,19 @@ jobs:
           name: AutoCut-Apple-Silicon
           path: dist
       - name: Publish only if main still points to the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ $(git ls-remote origin refs/heads/main | cut -f1) != "$GITHUB_SHA" ]]; then
             echo "Main has moved. Skipping this older build."
             exit 0
           fi
-          git add -- dist/AutoCut-Apple-Silicon.dmg
-          if git diff --cached --quiet; then exit 0; fi
+          tag="v1.0.$AUTOCUT_BUILD"
+          git log -1 --format=%s > "$RUNNER_TEMP/notes.txt"
+          gh release create "$tag" dist/AutoCut-Apple-Silicon.dmg --target "$GITHUB_SHA" \
+            --title "AutoCut $tag" --notes-file "$RUNNER_TEMP/notes.txt"
+          git add -- dist/AutoCut-Apple-Silicon.dmg dist/appcast.xml dist/sparkle.pub
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Update AutoCut DMG for ${GITHUB_SHA:0:7}"
+          git commit -m "Publish AutoCut $tag for ${GITHUB_SHA:0:7}"
           git push origin HEAD:main
