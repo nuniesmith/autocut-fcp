@@ -8,7 +8,7 @@ Your original project is never changed. AutoCut makes a new project called **"<n
 
 ## Quick start: standalone Mac app
 
-[Download the latest Apple Silicon DMG](https://github.com/nuniesmith/autocut-fcp/raw/refs/heads/main/dist/AutoCut-Apple-Silicon.dmg). Open it and drag AutoCut into Applications. This test build is ad hoc signed and not notarized, so macOS may block it. It needs neither Xcode nor the Workflow Extensions SDK.
+[Download the latest Apple Silicon DMG](https://github.com/nuniesmith/autocut-fcp/raw/refs/heads/main/dist/AutoCut-Apple-Silicon.dmg). Open it and drag AutoCut into Applications. It needs neither Xcode nor the Workflow Extensions SDK. Version 1.0.14 and local source builds use ad hoc signing. New GitHub releases require Apple notarization.
 
 To build from source instead, install Xcode, clone this repository and double-click `install.command` in Finder. It builds and opens `~/Applications/AutoCut.app`. To update, quit the app and move the old copy aside first.
 
@@ -184,6 +184,8 @@ Run `AUTOCUT_TEST_MODEL=small.en swift test --filter WhisperIntegrationTests` on
 Sample inputs and outputs passed FCPXML 1.11 and 1.14 DTD validation. Before release, import real exports in Final Cut, check camera/mic sync and connected items across cuts, and test the embedded panel with Apple's SDK. DTD validation cannot establish playback or host compatibility. Public distribution also requires Developer ID signing and notarization.
 
 ## Automatic build checks (GitHub Actions)
+
+Release builds require `APPLE_SIGNING_P12_B64`, `APPLE_SIGNING_P12_PASSWORD`, `APPLE_TEAM_ID`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_B64` as Actions secrets. The Mac runner imports the Developer ID Application identity into a temporary keychain, signs Sparkle and AutoCut with Hardened Runtime, signs the DMG and submits it to Apple. Only after ticket stapling and Gatekeeper checks does Sparkle sign the final download. A failed submission leaves the previous release available.
 
 For maintainers: before the first release, generate a signing seed once on a trusted Mac with `openssl rand -base64 32 | tr -d '\n' | pbcopy`. Save it in a password manager, then paste it into a [GitHub Actions repository secret](https://github.com/nuniesmith/autocut-fcp/settings/secrets/actions/new) named `SPARKLE_PRIVATE_KEY`. Clear the clipboard with `pbcopy < /dev/null`. Never commit this seed. Start a new [Build run](https://github.com/nuniesmith/autocut-fcp/actions/workflows/build.yml) on `main`. Until setup, tests run but publishing pauses and the existing DMG stays available. The first release pins the public key in `dist/sparkle.pub`. Restore the same secret from backup if necessary; changing keys would strand installed copies.
 

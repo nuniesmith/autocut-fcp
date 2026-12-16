@@ -48,7 +48,18 @@ if [[ -s dist/sparkle.pub ]]; then
     plutil -insert SURequireSignedFeed -bool YES "$plist"
     plutil -insert SURequireFeedBundleIdentifier -bool YES "$plist"
 fi
-codesign --sign - "$app"
+if [[ -n ${DEVELOPER_ID:-} ]]; then
+    framework="$app/Contents/Frameworks/Sparkle.framework"
+    helpers="$framework/Versions/Current"
+    sign=(codesign --force --timestamp --options runtime --sign "$DEVELOPER_ID")
+    for helper in "$helpers"/XPCServices/*.xpc "$helpers/Updater.app" "$helpers/Autoupdate"; do
+        "${sign[@]}" --preserve-metadata=entitlements "$helper"
+    done
+    "${sign[@]}" "$framework"
+    "${sign[@]}" "$app"
+else
+    codesign --sign - "$app"
+fi
 codesign --verify --deep --strict "$app"
 if [[ ${1:-} == --dmg ]]; then
     lipo "$app/Contents/MacOS/AutoCut" -verify_arch arm64
