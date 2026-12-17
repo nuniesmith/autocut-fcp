@@ -144,6 +144,7 @@ public final class AutoCutPipeline {
 
         try Task.checkCancellation()
         if plans.isEmpty {
+            problems += project.unsupportedTimingMessages()
             throw AutoCutError.nothingAnalysed(problems.isEmpty
                 ? ["No plain video or audio clips found in the project's main storyline."]
                 : problems)

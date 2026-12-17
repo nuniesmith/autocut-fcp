@@ -74,7 +74,7 @@ public final class FCPXMLProject {
         var result: [MediaReference] = []
         for (_, sequence) in projectSequences() {
             for clip in spineItems(of: sequence) {
-                guard !Self.isRetimed(clip), clip.attr("enabled") != "0",
+                guard let sourceFrame = sourceFrameDuration(clip, in: sequence), clip.attr("enabled") != "0",
                       let duration = Rational(fcpxml: clip.attr("duration")) else { continue }
                 let ref: String, range: TimeRange
                 if clip.name == "sync-clip", let source = syncAudioSource(clip) {
@@ -85,7 +85,9 @@ public final class FCPXMLProject {
                     ref = id
                     let origin = Rational(fcpxml: assets[id]?.attr("start")) ?? .zero
                     let start = (Rational(fcpxml: clip.attr("start")) ?? origin) - origin
-                    range = TimeRange(start.seconds, (start + duration).seconds)
+                    let frame = frameDuration(of: sequence)
+                    let length = sourceFrame == frame ? duration : sourceFrame * duration.roundedMultiples(of: frame)
+                    range = TimeRange(start.seconds, (start + length).seconds)
                 } else { continue }
                 guard let asset = assets[ref] else { continue }
                 let end = Rational(fcpxml: asset.attr("duration"))?.seconds ?? range.end
@@ -211,14 +213,13 @@ public final class FCPXMLProject {
                 var pieces: [XMLElement]? = nil
                 switch item.name {
                 case _ where item.attr("enabled") == "0": break
-                case _ where (item.name == "asset-clip" || item.name == "sync-clip") && Self.isRetimed(item):
-                    // A speed change means clip time no longer runs 1:1 with file time.
+                case _ where (item.name == "asset-clip" || item.name == "sync-clip") && sourceFrameDuration(item, in: sequence) == nil:
                     report.skippedClips.append(item.attr("name") ?? item.name ?? "clip")
                 case "asset-clip":
-                    if let ref = item.attr("ref"), let plan = plans[ref] {
+                    if let ref = item.attr("ref"), let plan = plans[ref], let sourceFrame = sourceFrameDuration(item, in: sequence) {
                         let assetStart = Rational(fcpxml: assets[ref]?.attr("start")) ?? .zero
                         pieces = split(item, plan: plan, fileToLocal: assetStart,
-                                       defaultStart: assetStart,
+                                       defaultStart: assetStart, sourceFrame: sourceFrame,
                                        frame: frame, report: &report)
                     }
                 case "sync-clip":
@@ -226,7 +227,7 @@ public final class FCPXMLProject {
                         // The synced clip's contents (camera + mic) stay intact; each piece
                         // is the same synced clip showing a different stretch of it.
                         pieces = split(item, plan: plan, fileToLocal: source.fileToLocal,
-                                       defaultStart: .zero,
+                                       defaultStart: .zero, sourceFrame: frame,
                                        keepAssetIDs: [source.assetID], coverage: source.coverage,
                                        frame: frame, report: &report)
                     } else {
@@ -311,12 +312,15 @@ public final class FCPXMLProject {
     ///   - keepAssetIDs: for synchronized clips, the analysed recording, which is
     ///     never stripped
     private func split(_ item: XMLElement, plan: CutPlan, fileToLocal: Rational,
-                       defaultStart: Rational,
+                       defaultStart: Rational, sourceFrame: Rational,
                        keepAssetIDs: Set<String> = [], coverage: TimeRange? = nil,
                        frame: Rational, report: inout EditReport) -> [XMLElement] {
         guard let itemDuration = Rational(fcpxml: item.attr("duration")) else { return [item] }
         let itemStart = Rational(fcpxml: item.attr("start")) ?? defaultStart
-        let itemEnd = itemStart + itemDuration
+        // A conformed clip plays one source frame per project frame. Its start
+        // and anchors use source time, but its duration uses project time.
+        let conformed = sourceFrame != frame
+        let itemEnd = itemStart + (conformed ? sourceFrame * itemDuration.roundedMultiples(of: frame) : itemDuration)
         let shift = fileToLocal.seconds
 
         // Keep ranges in the item's own time. Where the analysed recording doesn't
@@ -332,8 +336,8 @@ public final class FCPXMLProject {
         func clippedFrames(_ range: TimeRange) -> (Rational, Rational)? {
             let a = max(range.start, itemStart.seconds), b = min(range.end, itemEnd.seconds)
             guard b > a else { return nil }
-            let start = Rational.snapped(seconds: a, origin: itemStart, frame: frame)
-            let end = min(itemEnd, Rational.snapped(seconds: b, origin: itemStart, frame: frame))
+            let start = Rational.snapped(seconds: a, origin: itemStart, frame: sourceFrame)
+            let end = min(itemEnd, Rational.snapped(seconds: b, origin: itemStart, frame: sourceFrame))
             return start < end ? (start, end) : nil
         }
 
@@ -369,7 +373,8 @@ public final class FCPXMLProject {
             let piece = template.copy() as! XMLElement
             for child in indices where owners[child] != index { piece.removeChild(at: child) }
             piece.set("start", start.fcpxml)
-            piece.set("duration", (end - start).fcpxml)
+            let length = end - start
+            piece.set("duration", (conformed ? frame * length.roundedMultiples(of: sourceFrame) : length).fcpxml)
             pieces.append(piece)
         }
 
@@ -383,6 +388,33 @@ public final class FCPXMLProject {
             }
         }
         return pieces
+    }
+
+    private func sourceFrameDuration(_ clip: XMLElement, in sequence: XMLElement) -> Rational? {
+        let frame = frameDuration(of: sequence)
+        guard Self.isRetimed(clip) else { return frame }
+        guard clip.name == "asset-clip", clip.elements(forName: "timeMap").isEmpty,
+              let conform = clip.elements(forName: "conform-rate").first,
+              frame == Rational(1, 30), let ref = clip.attr("ref") else { return nil }
+        let source = Rational(1001, 30000)
+        if let rate = conform.attr("srcFrameRate") { return rate == "29.97" ? source : nil }
+        guard let id = assets[ref]?.attr("format") ?? clip.attr("format"),
+              Rational(fcpxml: formats[id]?.attr("frameDuration")) == source else { return nil }
+        return source
+    }
+
+    func unsupportedTimingMessages() -> [String] {
+        var messages: [String] = []
+        for (_, sequence) in projectSequences() {
+            for clip in spineItems(of: sequence) where clip.attr("enabled") != "0" && sourceFrameDuration(clip, in: sequence) == nil {
+                let name = clip.attr("name") ?? assets[clip.attr("ref") ?? ""]?.attr("name") ?? "Clip"
+                let reason = clip.elements(forName: "timeMap").isEmpty
+                    ? "unsupported frame-rate conversion. Try a project matching the source frame rate."
+                    : "custom speed change. Reset the clip speed in Final Cut before cutting."
+                messages.append("\(name): \(reason)")
+            }
+        }
+        return messages
     }
 
     /// True for clips whose time doesn't run 1:1 with their media: a speed change

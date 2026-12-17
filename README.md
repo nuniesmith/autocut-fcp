@@ -141,7 +141,7 @@ Click the blue project icon at the top of the sidebar. Do the following for **bo
 - Connected titles, B-roll and markers stay on the piece containing their anchor. If the anchor would disappear, AutoCut leaves the parent clip uncut and warns you. Check items extending across edits: their durations don't shrink with the parent. Synchronized clip internals, including lower audio lanes, stay with each piece.
 - ⚠️ Transitions next to a cut are removed.
 - ❌ Multicam clips and compound clips are left untouched for now. They're listed in the summary.
-- Clips with a speed change (retimed, or a frame rate conformed by changing speed) are left untouched too, because their timing no longer matches the recording.
+- AutoCut supports plain 29.97 fps clips conformed to 30 fps projects. Custom speed maps and other speed-changing conversions are left untouched. Drag the project from the Final Cut browser, not an individual media clip.
 - If Whisper fails, AutoCut warns you and continues with pauses only for the rest of that recording. Short recognized words between fillers survive cleanup.
 - If cuts would leave no active clips, AutoCut keeps that project's timeline intact. It also warns you when an edit removes at least 80% of a project's duration.
 

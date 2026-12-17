@@ -21,6 +21,14 @@ app="$stage/image/AutoCut.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 bin=$(swift build -c release --show-bin-path)
 cp "$bin/AutoCutDesktop" "$app/Contents/MacOS/AutoCut"
+icons="$stage/AutoCut.iconset"
+mkdir "$icons"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" Assets/AutoCut.png --out "$icons/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" Assets/AutoCut.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$icons" -o "$app/Contents/Resources/AutoCut.icns"
 ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp .build/artifacts/sparkle/Sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE.txt"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -29,6 +37,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.nuniesmith.autocut.desktop</string>
     <key>CFBundleExecutable</key><string>AutoCut</string>
     <key>CFBundleName</key><string>AutoCut</string>
+    <key>CFBundleIconFile</key><string>AutoCut.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>

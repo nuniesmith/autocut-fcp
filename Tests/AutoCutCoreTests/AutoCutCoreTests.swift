@@ -357,6 +357,46 @@ final class FCPXMLTests: XCTestCase {
         XCTAssertEqual(try doc.nodes(forXPath: "//spine/asset-clip").count, 1)
     }
 
+    static let sony = """
+    <fcpxml version="1.11"><resources>
+      <format id="p" frameDuration="1/30s"/><format id="s" frameDuration="1001/30000s"/>
+      <asset id="a" name="C9647" format="s" start="3600s" duration="900s" hasAudio="1">
+        <media-rep kind="original-media" src="file:///C9647.MP4"/>
+      </asset></resources><project name="RAW"><sequence format="p" duration="600s"><spine>
+        <asset-clip ref="a" start="361001/100s" duration="600s"><conform-rate srcFrameRate="29.97"/></asset-clip>
+      </spine></sequence></project></fcpxml>
+    """
+
+    func testSonyConformKeepsSourceAndProjectFrameGridsSeparate() throws {
+        for tag in ["srcFrameRate=\"29.97\"", "scaleEnabled=\"1\""] {
+            let xml = Self.sony.replacingOccurrences(of: "srcFrameRate=\"29.97\"", with: tag)
+            let project = try FCPXMLProject(data: Data(xml.utf8))
+            XCTAssertEqual(project.mediaToAnalyze().first?.ranges, [TimeRange(10.01, 610.61)])
+            // Remove project seconds 300 through 302, 60 Sony frames.
+            let plan = CutPlan(keep: [TimeRange(0, 310.31), TimeRange(312.312, 610.61)], cuts: [], duration: 610.61)
+            let report = project.applyCuts(["a": plan])
+            XCTAssertEqual(report.newSeconds, 598)
+            let pieces = try project.document.nodes(forXPath: "//spine/asset-clip").compactMap { $0 as? XMLElement }
+            XCTAssertEqual(pieces.map { $0.attr("duration") }, ["300s", "298s"])
+            XCTAssertEqual(pieces.last?.attr("offset"), "300s")
+            XCTAssertEqual(Rational(fcpxml: pieces.last?.attr("start")), Rational(3912312, 1000))
+            XCTAssertEqual(try project.document.nodes(forXPath: "//asset-clip/conform-rate").count, 2)
+        }
+    }
+
+    func testUnsupportedTimingNamesSkippedSource() async throws {
+        for (tag, reason) in [("<conform-rate srcFrameRate=\"24\"/>", "frame-rate"), ("<timeMap/>", "speed change")] {
+            let xml = Self.sony.replacingOccurrences(of: "<conform-rate srcFrameRate=\"29.97\"/>", with: tag)
+            do {
+                _ = try await AutoCutPipeline().run(fcpxml: Data(xml.utf8))
+                XCTFail("Unexpected edit")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("C9647"))
+                XCTAssertTrue(error.localizedDescription.contains(reason))
+            }
+        }
+    }
+
     func testConformRateWithoutSpeedChangeIsStillCut() throws {
         let xml = Self.sample.replacingOccurrences(of: "<adjust-volume amount=\"2dB\"/>",
                                                    with: "<conform-rate scaleEnabled=\"0\" srcFrameRate=\"29.97\"/>")
