@@ -21,6 +21,7 @@ app="$stage/image/AutoCut.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 bin=$(swift build -c release --show-bin-path)
 cp "$bin/AutoCutDesktop" "$app/Contents/MacOS/AutoCut"
+cp Assets/Phone.png Assets/Gold.png "$app/Contents/Resources/"
 icons="$stage/AutoCut.iconset"
 mkdir "$icons"
 for size in 16 32 128 256 512; do

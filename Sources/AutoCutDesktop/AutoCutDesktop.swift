@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 private final class Updates: NSObject, SPUUpdaterDelegate {
     let model = AutoCutModel()
+    let studio = Studio()
     private(set) var controller: SPUStandardUpdaterController?
 
     override init() {
@@ -18,7 +19,7 @@ private final class Updates: NSObject, SPUUpdaterDelegate {
 
     // A check can finish after a new edit has started.
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
-        model.canRestart
+        model.canRestart && !studio.busy
     }
 }
 
@@ -40,7 +41,10 @@ struct AutoCutDesktop: App {
 
     var body: some Scene {
         Window("AutoCut", id: "editor") {
-            AutoCutPanel(model: updates.model)
+            TabView {
+                AutoCutPanel(model: updates.model).tabItem { Text("AutoCut") }
+                StudioView(studio: updates.studio).tabItem { Text("B-Roll Studio") }
+            }.padding(8)
         }
         .defaultSize(width: 420, height: 610)
         .windowResizability(.contentMinSize)
