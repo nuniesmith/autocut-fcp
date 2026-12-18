@@ -5,18 +5,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>AutoCut</title>
         <sparkle:bundleIdentifier>com.nuniesmith.autocut.desktop</sparkle:bundleIdentifier>
         <item>
-            <title>1.0.17</title>
-            <pubDate>Thu, 17 Dec 2026 23:15:17 +0000</pubDate>
-            <sparkle:version>17</sparkle:version>
-            <sparkle:shortVersionString>1.0.17</sparkle:shortVersionString>
+            <title>1.0.18</title>
+            <pubDate>Fri, 18 Dec 2026 20:39:13 +0000</pubDate>
+            <sparkle:version>18</sparkle:version>
+            <sparkle:shortVersionString>1.0.18</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<p>Support 29.97 fps clips in 30 fps projects and add the AutoCut app icon</p>
+            <description><![CDATA[<p>Add B-Roll Studio with phone framing, idle review and queued 4K ProRes exports</p>
 ]]></description>
-            <enclosure url="https://github.com/nuniesmith/autocut-fcp/releases/download/v1.0.17/AutoCut-Apple-Silicon.dmg" length="3281201" type="application/octet-stream" sparkle:edSignature="AHvRknLVAfz/cqEm4Mdq9aI0rxJJRK15YGaqXBHhBW12+ejZsjSMHDTr7isbD9eOaAFBCXjOFblxq220Cf2LCw=="></enclosure>
+            <enclosure url="https://github.com/nuniesmith/autocut-fcp/releases/download/v1.0.18/AutoCut-Apple-Silicon.dmg" length="11812056" type="application/octet-stream" sparkle:edSignature="nrAUbwx7pfuXjQTft/dm7zuG7KZ/R16hY7XB+GgbkvV7SG60uyQKbKFp9bYcJ/ZgoEHlYM6eIwpz7Lt95XYfAA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: OClWsC5YPJq22p1GxfxEvyx8edoBG83e/Ru0Cjb2eP9BsbMawFhAbjS6g1xkZ2/JaQezOGL5VUUOQmRg7LtlAQ==
-length: 1358
+edSignature: t2UoDHq9H3CJ/qp/oZIqS7kbEjHqwLtvlbk5sE4YGsbyV83peLGzBf8EhtgHyHAma0oxjgpcK3us4kA6DcEXDA==
+length: 1366
 -->
